@@ -78,10 +78,7 @@ impl FinalityBinding {
     }
 
     fn event_binding(&self, event: ReceiptEvent) -> [u8; 32] {
-        match event {
-            ReceiptEvent::Prepared => self.prepared_event_binding,
-            ReceiptEvent::Claimed => self.claimed_event_binding,
-        }
+        event.binding(self.prepared_event_binding, self.claimed_event_binding)
     }
 }
 
@@ -101,6 +98,7 @@ pub struct AcceptedLegSnapshot {
     pub local_instruction_digest: [u8; 32],
     pub local_relation_proof_digest: [u8; 32],
     pub status: LegStatus,
+    pub peer_finality_required: bool,
 }
 
 impl AcceptedLegSnapshot {
@@ -127,17 +125,15 @@ impl AcceptedLegSnapshot {
             local_instruction_digest: hex32(object, "localInstructionDigest")?,
             local_relation_proof_digest: hex32(object, "localRelationProofDigest")?,
             status,
+            peer_finality_required: match object.get("peerFinalityRequired") {
+                None => false,
+                Some(value) => value.as_bool().ok_or("invalid peer finality flag")?,
+            },
         })
     }
 
     fn supports(&self, event: ReceiptEvent) -> bool {
-        matches!(
-            (event, self.status),
-            (
-                ReceiptEvent::Prepared,
-                LegStatus::Prepared | LegStatus::Armed | LegStatus::Claimed
-            ) | (ReceiptEvent::Claimed, LegStatus::Claimed)
-        )
+        event.witnessed_by(self.status, self.peer_finality_required)
     }
 }
 
@@ -310,10 +306,7 @@ pub fn receipt_rpc_json(receipt: &FinalityReceipt) -> Value {
         "destinationDomain": domain_json(&receipt.destination_domain),
         "destinationLegID": hex::encode(receipt.destination_leg_id),
         "eventBinding": hex::encode(receipt.event_binding),
-        "event": match receipt.event {
-            ReceiptEvent::Prepared => "prepared",
-            ReceiptEvent::Claimed => "claimed",
-        },
+        "event": receipt.event,
         "sourceStateRoot": hex::encode(receipt.source_state_root),
         "sourceBlockID": hex::encode(receipt.source_block_id),
         "sourceHeight": receipt.source_height,
@@ -347,6 +340,7 @@ pub fn relay_receipt(
     }
     let method = match receipt.event {
         ReceiptEvent::Prepared => "defmivm.issueCrossDomainArm",
+        ReceiptEvent::Armed | ReceiptEvent::Refunded => "defmivm.issueCrossDomainObservePeer",
         ReceiptEvent::Claimed => "defmivm.issueCrossDomainObserveClaim",
     };
     let result = destination.call(
@@ -490,6 +484,7 @@ mod tests {
             local_instruction_digest: id(11),
             local_relation_proof_digest: id(12),
             status,
+            peer_finality_required: false,
         }
     }
 
@@ -565,6 +560,17 @@ mod tests {
         let private_binding = binding();
         let digest = private_binding.digest().unwrap();
         let signer = FinalitySigner::new(committee, id(40), key, vec![private_binding]).unwrap();
+        for (event, status) in [
+            (ReceiptEvent::Armed, LegStatus::Armed),
+            (ReceiptEvent::Refunded, LegStatus::Refunded),
+        ] {
+            let mut accepted = snapshot(status);
+            assert!(signer.sign(digest, &accepted, event, 110).is_err());
+            accepted.peer_finality_required = true;
+            assert!(signer.sign(digest, &accepted, event, 110).is_ok());
+            accepted.status = LegStatus::Prepared;
+            assert!(signer.sign(digest, &accepted, event, 110).is_err());
+        }
         assert!(signer
             .sign(
                 id(99),

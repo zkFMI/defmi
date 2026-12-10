@@ -20,6 +20,7 @@ use defmi::central_bank_liquidity::{
     RevalueCollateral, SimultaneousCollateralDvp, UpdateOtherSecuredExposure,
 };
 use defmi::cross_domain::{
+    cross_domain_configuration_statement, cross_domain_statement,
     asset_id_commitment, handle_commitment, Committee as CrossDomainCommittee,
     CommitteeMember as CrossDomainCommitteeMember, Domain as CrossDomain, FinalityReceipt,
     PrepareLeg as CrossDomainPrepareLeg, ReceiptEvent, ReceiptSignature,
@@ -1087,13 +1088,18 @@ pub(crate) fn execute(
         "defmivm.issueSettlement" => settle(state, params, authorizer, timestamp),
         "defmivm.issueOptimisticAccountSettlement" => {
             require_keys(params, &["settlement", "approval", "expectedBeforeRoot"])?;
-            let settlement:defmi::application_settlement::OptimisticAccountSettlement=field(params,"settlement")?;
-            let statement=settlement.statement()?;
-            authorize(state,params,statement,authorizer)?;
-            let reference=&settlement.reference;
-            state.optimistic.require_finalized(reference.claim,&reference.context,reference.output_root)?;
+            let settlement: defmi::application_settlement::OptimisticAccountSettlement =
+                field(params, "settlement")?;
+            let statement = settlement.statement()?;
+            authorize(state, params, statement, authorizer)?;
+            let reference = &settlement.reference;
+            state.optimistic.require_finalized(
+                reference.claim,
+                &reference.context,
+                reference.output_root,
+            )?;
             application.verify_optimistic_transition(reference)?;
-            apply_settlement_order(state,&settlement.order,timestamp,statement)
+            apply_settlement_order(state, &settlement.order, timestamp, statement)
         }
         "defmivm.issueCrossDomainDomain" => register_cross_domain_domain(state, params, authorizer),
         "defmivm.issueCrossDomainCommittee" => {
@@ -1102,13 +1108,17 @@ pub(crate) fn execute(
         "defmivm.issueCrossDomainPrepare" => {
             prepare_cross_domain(state, params, authorizer, timestamp)
         }
-        "defmivm.issueCrossDomainArm" => arm_cross_domain(state, params, timestamp),
+        "defmivm.issueCrossDomainArm"
+        | "defmivm.issueCrossDomainObserveClaim"
+        | "defmivm.issueCrossDomainObservePeer" => {
+            apply_cross_domain_receipt(state, &transaction.method, params, timestamp)
+        }
+        "defmivm.issueCrossDomainEnableRecovery" => {
+            enable_cross_domain_recovery(state, params, authorizer)
+        }
         "defmivm.issueCrossDomainClaim" => claim_cross_domain(state, params, authorizer, timestamp),
         "defmivm.issueCrossDomainRefund" => {
             refund_cross_domain(state, params, authorizer, timestamp)
-        }
-        "defmivm.issueCrossDomainObserveClaim" => {
-            observe_cross_domain_claim(state, params, timestamp)
         }
         "defmivm.issueBojParticipant" => {
             register_boj_participant(state, params, authorizer, timestamp)
@@ -1342,6 +1352,8 @@ fn cross_domain_receipt_from_dto(dto: CrossDomainReceiptDto) -> Result<FinalityR
         event: match dto.event.as_str() {
             "prepared" => ReceiptEvent::Prepared,
             "claimed" => ReceiptEvent::Claimed,
+            "armed" => ReceiptEvent::Armed,
+            "refunded" => ReceiptEvent::Refunded,
             _ => return Err("cross-domain receipt event is not supported".into()),
         },
         source_state_root: hex_array(&dto.source_state_root, "receipt.sourceStateRoot")?,
@@ -1399,32 +1411,6 @@ fn settlement_order_from_dto(dto: SettlementDto, name: &str) -> Result<Settlemen
     };
     order.body()?;
     Ok(order)
-}
-
-fn cross_domain_statement(
-    action: &[u8],
-    local_leg_id: &[u8; 32],
-    primary: &[u8; 32],
-    secondary: &[u8; 32],
-) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(b"QOMM:DEFMI:CROSS-DOMAIN-ACTION:v1");
-    hash.update((action.len() as u64).to_be_bytes());
-    hash.update(action);
-    hash.update(local_leg_id);
-    hash.update(primary);
-    hash.update(secondary);
-    hash.finalize().into()
-}
-
-fn cross_domain_configuration_statement(kind: &[u8], encoded: &[u8]) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(b"QOMM:DEFMI:CROSS-DOMAIN-CONFIG:v1");
-    hash.update((kind.len() as u64).to_be_bytes());
-    hash.update(kind);
-    hash.update((encoded.len() as u64).to_be_bytes());
-    hash.update(encoded);
-    hash.finalize().into()
 }
 
 fn register_cross_domain_domain(
@@ -1646,8 +1632,28 @@ fn remote_committee<'a>(
         .ok_or_else(|| "cross-domain receipt uses an unregistered committee epoch".to_string())
 }
 
-fn arm_cross_domain(
+fn enable_cross_domain_recovery(
     state: &mut State,
+    params: &Map<String, Value>,
+    authorizer: &QuorumAuthorizer,
+) -> Result<[u8; 32], String> {
+    require_keys(params, &["approval", "expectedBeforeRoot"])?;
+    let domain = state
+        .cross_domain_local_domain
+        .as_ref()
+        .ok_or("cross-domain ledger is not configured")?;
+    if state.cross_domain.peer_finality_required {
+        return Err("cross-domain peer finality is already active".into());
+    }
+    let statement = cross_domain_configuration_statement(b"require-peer-finality:v1", &domain.id());
+    authorize(state, params, statement, authorizer)?;
+    state.cross_domain.peer_finality_required = true;
+    Ok(statement)
+}
+
+fn apply_cross_domain_receipt(
+    state: &mut State,
+    method: &str,
     params: &Map<String, Value>,
     timestamp: u64,
 ) -> Result<[u8; 32], String> {
@@ -1661,10 +1667,25 @@ fn arm_cross_domain(
     )?;
     let receipt = cross_domain_receipt_from_dto(field(params, "remoteReceipt")?)?;
     let committee = remote_committee(state, &receipt)?.clone();
-    state
-        .cross_domain
-        .arm(local_leg_id, &receipt, &committee, timestamp)
-        .map_err(|error| error.to_string())
+    if state.cross_domain.peer_finality_required
+        && state.cross_domain_committees.values().any(|candidate| {
+            candidate.domain == receipt.source_domain && candidate.epoch > committee.epoch
+        })
+    {
+        return Err("receipt requires re-attestation by the current source committee".into());
+    }
+    let book = &mut state.cross_domain;
+    match method {
+        "defmivm.issueCrossDomainArm" => book.arm(local_leg_id, &receipt, &committee, timestamp),
+        "defmivm.issueCrossDomainObserveClaim" => {
+            book.observe_remote_claim(local_leg_id, &receipt, &committee, timestamp)
+        }
+        "defmivm.issueCrossDomainObservePeer" => {
+            book.observe_peer_finality(local_leg_id, &receipt, &committee, timestamp)
+        }
+        _ => return Err("unknown cross-domain receipt method".into()),
+    }
+    .map_err(|error| error.to_string())
 }
 
 fn claim_cross_domain(
@@ -1767,27 +1788,6 @@ fn refund_cross_domain(
         .map_err(|error| error.to_string())?;
     apply_local_settlement(state, &order, transfer_statement);
     Ok(statement)
-}
-
-fn observe_cross_domain_claim(
-    state: &mut State,
-    params: &Map<String, Value>,
-    timestamp: u64,
-) -> Result<[u8; 32], String> {
-    require_keys(params, &["localLegID", "remoteReceipt"])?;
-    let local_leg_id = hex_array(
-        params
-            .get("localLegID")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "localLegID must be hex".to_string())?,
-        "localLegID",
-    )?;
-    let receipt = cross_domain_receipt_from_dto(field(params, "remoteReceipt")?)?;
-    let committee = remote_committee(state, &receipt)?.clone();
-    state
-        .cross_domain
-        .observe_remote_claim(local_leg_id, &receipt, &committee, timestamp)
-        .map_err(|error| error.to_string())
 }
 
 fn csd_issuer_from_dto(dto: CsdIssuerDto) -> Result<CsdIssuerDefinition, String> {

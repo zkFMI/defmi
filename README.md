@@ -16,6 +16,8 @@ Delivery versus payment for committed holdings: two legs that move together or n
 
 The deployment target is a dedicated **non-EVM Avalanche L1**. `rust/defmi-avalanche-vm/` contains the Rust state machine, while `avalanche/defmivm/` contains configuration and five-validator acceptance launchers. The full gate covers account-free notes, pre-authorized reserves, seven-party MPC zkPI, atomic multi-RFQ settlement, shared legal-entity caps, restart recovery, and state-root agreement. AvalancheGo remains an external consensus host and launches the Rust VM over RPCChainVM protocol 45.
 
+Two-ledger settlements can require peer finality before releasing escrow. See the [activation, claim and refund procedure](docs/CROSS_DOMAIN_RECOVERY_JA.md).
+
 Fresh networks may pin an immutable [PQC deployment
 policy](docs/PQC_GREENFIELD_DEPLOYMENT.md) in genesis. This is a greenfield
 selection, not an in-place switch or migration of an existing ledger.

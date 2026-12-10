@@ -68,6 +68,56 @@ pub enum LegStatus {
 pub enum ReceiptEvent {
     Prepared,
     Claimed,
+    Armed,
+    Refunded,
+}
+
+impl ReceiptEvent {
+    /// Both projections were already committed by the private paired instruction.
+    /// Derived events work for existing pairs without publishing a common leg ID.
+    pub fn binding(self, prepared: Commitment, claimed: Commitment) -> Commitment {
+        let domain: &[u8] = match self {
+            Self::Prepared => return prepared,
+            Self::Claimed => return claimed,
+            Self::Armed => b"qomm:defmi:peer-armed:v1",
+            Self::Refunded => b"qomm:defmi:peer-refunded:v1",
+        };
+        Sha256::new()
+            .chain_update(domain)
+            .chain_update(prepared)
+            .chain_update(claimed)
+            .finalize()
+            .into()
+    }
+
+    pub fn witnessed_by(self, status: LegStatus, peer_finality_required: bool) -> bool {
+        match self {
+            Self::Prepared => matches!(
+                status,
+                LegStatus::Prepared | LegStatus::Armed | LegStatus::Claimed
+            ),
+            Self::Claimed => status == LegStatus::Claimed,
+            Self::Armed => {
+                peer_finality_required && matches!(status, LegStatus::Armed | LegStatus::Claimed)
+            }
+            Self::Refunded => peer_finality_required && status == LegStatus::Refunded,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerFinality {
+    Armed(Commitment),
+    Refunded(Commitment),
+}
+
+impl PeerFinality {
+    fn receipt(self) -> Commitment {
+        match self {
+            Self::Armed(digest) | Self::Refunded(digest) => digest,
+        }
+    }
 }
 
 /// Public data committed when value is reserved on one DeFMI ledger.
@@ -152,6 +202,8 @@ pub struct LegRecord {
     pub refunded_at: Option<u64>,
     pub remote_prepare_receipt: Option<Commitment>,
     pub remote_claim_receipt: Option<Commitment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_finality: Option<PeerFinality>,
 }
 
 impl LegRecord {
@@ -375,11 +427,15 @@ pub struct CrossDomainBook {
     #[serde(with = "leg_map_wire")]
     pub legs: BTreeMap<LegId, LegRecord>,
     pub consumed_receipts: BTreeSet<Commitment>,
+    /// Enabled once by a committed governance transaction. Omitting the
+    /// legacy default preserves old state roots and historical block replay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub peer_finality_required: bool,
 }
 
 impl CrossDomainBook {
     pub fn is_empty(&self) -> bool {
-        self.legs.is_empty() && self.consumed_receipts.is_empty()
+        self.legs.is_empty() && self.consumed_receipts.is_empty() && !self.peer_finality_required
     }
 
     pub fn validate(&self) -> Result<(), CrossDomainError> {
@@ -387,12 +443,14 @@ impl CrossDomainBook {
             record.prepare.validate()?;
             if id != &record.prepare.local_leg_id
                 || record.prepared_at > record.prepare.arm_deadline
+                || record.peer_finality.is_some() && !self.peer_finality_required
             {
                 return Err(CrossDomainError::InvalidStoredState);
             }
             let valid = match record.status {
                 LegStatus::Prepared => {
-                    record.armed_at.is_none()
+                    record.peer_finality.is_none()
+                        && record.armed_at.is_none()
                         && record.claimed_at.is_none()
                         && record.refunded_at.is_none()
                         && record.remote_prepare_receipt.is_none()
@@ -406,25 +464,40 @@ impl CrossDomainBook {
                         && record.remote_claim_receipt.is_none()
                 }
                 LegStatus::Claimed => {
-                    record.armed_at.is_some()
+                    !matches!(record.peer_finality, Some(PeerFinality::Refunded(_)))
+                        && record.armed_at.is_some()
                         && record.claimed_at.is_some()
                         && record.refunded_at.is_none()
                         && record.remote_prepare_receipt.is_some()
                 }
                 LegStatus::Refunded => {
-                    record.armed_at.is_none()
+                    let valid_origin = match record.peer_finality {
+                        Some(PeerFinality::Refunded(_)) => {
+                            record.armed_at.is_some() && record.remote_prepare_receipt.is_some()
+                        }
+                        None => {
+                            record.armed_at.is_none() && record.remote_prepare_receipt.is_none()
+                        }
+                        Some(PeerFinality::Armed(_)) => false,
+                    };
+                    valid_origin
                         && record.claimed_at.is_none()
-                        && record.refunded_at.is_some()
-                        && record.remote_prepare_receipt.is_none()
+                        && record
+                            .refunded_at
+                            .is_some_and(|at| at >= record.prepare.refund_after)
                         && record.remote_claim_receipt.is_none()
                 }
             };
             if !valid {
                 return Err(CrossDomainError::InvalidStoredState);
             }
-            for digest in [record.remote_prepare_receipt, record.remote_claim_receipt]
-                .into_iter()
-                .flatten()
+            for digest in [
+                record.remote_prepare_receipt,
+                record.remote_claim_receipt,
+                record.peer_finality.map(PeerFinality::receipt),
+            ]
+            .into_iter()
+            .flatten()
             {
                 if !self.consumed_receipts.contains(&digest) {
                     return Err(CrossDomainError::InvalidStoredState);
@@ -456,6 +529,7 @@ impl CrossDomainBook {
             refunded_at: None,
             remote_prepare_receipt: None,
             remote_claim_receipt: None,
+            peer_finality: None,
         };
         let digest = record.digest();
         self.legs.insert(id, record);
@@ -498,6 +572,41 @@ impl CrossDomainBook {
         Ok(record.digest())
     }
 
+    /// Record one destination-bound outcome from the other accepted ledger.
+    /// Value moves separately using the original, locally approved order.
+    pub fn observe_peer_finality(
+        &mut self,
+        local_leg_id: LegId,
+        receipt: &FinalityReceipt,
+        committee: &Committee,
+        now: u64,
+    ) -> Result<Commitment, CrossDomainError> {
+        if !self.peer_finality_required {
+            return Err(CrossDomainError::InvalidTransition);
+        }
+        let digest = receipt.digest();
+        if self.consumed_receipts.contains(&digest) {
+            return Err(CrossDomainError::ReceiptAlreadyConsumed);
+        }
+        let record = self
+            .legs
+            .get_mut(&local_leg_id)
+            .ok_or(CrossDomainError::UnknownLeg)?;
+        if record.status != LegStatus::Armed || record.peer_finality.is_some() {
+            return Err(CrossDomainError::InvalidTransition);
+        }
+        let outcome = match receipt.event {
+            ReceiptEvent::Armed => PeerFinality::Armed(digest),
+            ReceiptEvent::Refunded => PeerFinality::Refunded(digest),
+            _ => return Err(CrossDomainError::WrongReceiptBinding),
+        };
+        validate_receipt_binding(record, receipt, receipt.event)?;
+        receipt.verify(committee, now)?;
+        record.peer_finality = Some(outcome);
+        self.consumed_receipts.insert(digest);
+        Ok(record.digest())
+    }
+
     /// Claims an armed leg. `release_witness` is checked against the committed
     /// private release condition without storing the witness itself.
     pub fn claim(
@@ -515,6 +624,11 @@ impl CrossDomainBook {
         }
         if hash_release_witness(release_witness) != record.prepare.release_condition {
             return Err(CrossDomainError::InvalidReleaseWitness);
+        }
+        if self.peer_finality_required
+            && !matches!(record.peer_finality, Some(PeerFinality::Armed(_)))
+        {
+            return Err(CrossDomainError::PeerNotArmed);
         }
         record.status = LegStatus::Claimed;
         record.claimed_at = Some(now);
@@ -561,11 +675,12 @@ impl CrossDomainBook {
             .legs
             .get_mut(&local_leg_id)
             .ok_or(CrossDomainError::UnknownLeg)?;
-        // Once both sides are armed, permitting a local timeout refund can
-        // leave one ledger claimed while the other refunds during a partition.
-        // DeFMI chooses atomic safety over non-blocking progress: an armed leg
-        // remains claimable and cannot be unilaterally refunded.
-        if record.status != LegStatus::Prepared {
+        // An armed leg may release its escrow only after its peer has
+        // irrevocably refunded. Silence or a timeout is insufficient.
+        let peer_refunded = self.peer_finality_required
+            && record.status == LegStatus::Armed
+            && matches!(record.peer_finality, Some(PeerFinality::Refunded(_)));
+        if record.status != LegStatus::Prepared && !peer_refunded {
             return Err(CrossDomainError::InvalidTransition);
         }
         if now < record.prepare.refund_after {
@@ -586,14 +701,9 @@ impl CrossDomainBook {
             .legs
             .get(&local_leg_id)
             .ok_or(CrossDomainError::UnknownLeg)?;
-        let status_matches = matches!(
-            (event, record.status),
-            (
-                ReceiptEvent::Prepared,
-                LegStatus::Prepared | LegStatus::Armed | LegStatus::Claimed
-            ) | (ReceiptEvent::Claimed, LegStatus::Claimed)
-        );
-        if !status_matches || context.destination_domain != record.prepare.remote_domain {
+        if !event.witnessed_by(record.status, self.peer_finality_required)
+            || context.destination_domain != record.prepare.remote_domain
+        {
             return Err(CrossDomainError::InvalidReceipt);
         }
         if context.event_binding == [0u8; 32]
@@ -633,6 +743,34 @@ pub fn hash_release_witness(witness: &[u8]) -> Commitment {
     hasher.finalize().into()
 }
 
+/// Ledger commitment authorized for a local prepare, claim or refund.
+pub fn cross_domain_statement(
+    action: &[u8],
+    local_leg_id: &[u8; 32],
+    primary: &[u8; 32],
+    secondary: &[u8; 32],
+) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"QOMM:DEFMI:CROSS-DOMAIN-ACTION:v1");
+    hash.update((action.len() as u64).to_be_bytes());
+    hash.update(action);
+    hash.update(local_leg_id);
+    hash.update(primary);
+    hash.update(secondary);
+    hash.finalize().into()
+}
+
+/// Ledger commitment authorized for domain registration, committee rotation or recovery activation.
+pub fn cross_domain_configuration_statement(kind: &[u8], encoded: &[u8]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"QOMM:DEFMI:CROSS-DOMAIN-CONFIG:v1");
+    hash.update((kind.len() as u64).to_be_bytes());
+    hash.update(kind);
+    hash.update((encoded.len() as u64).to_be_bytes());
+    hash.update(encoded);
+    hash.finalize().into()
+}
+
 pub fn handle_commitment(handle: &[u8; 32]) -> Commitment {
     canonical_hash(HANDLE_DOMAIN, handle)
 }
@@ -653,10 +791,10 @@ fn validate_receipt_binding(
     {
         return Err(CrossDomainError::WrongReceiptBinding);
     }
-    let expected_binding = match expected_event {
-        ReceiptEvent::Prepared => record.prepare.expected_remote_prepare_binding,
-        ReceiptEvent::Claimed => record.prepare.expected_remote_claim_binding,
-    };
+    let expected_binding = expected_event.binding(
+        record.prepare.expected_remote_prepare_binding,
+        record.prepare.expected_remote_claim_binding,
+    );
     if receipt.event_binding != expected_binding
         || receipt.source_state_root == [0u8; 32]
         || receipt.source_block_id == [0u8; 32]
@@ -700,6 +838,7 @@ pub enum CrossDomainError {
     InvalidSignature,
     InsufficientQuorum,
     InvalidReleaseWitness,
+    PeerNotArmed,
     InvalidStoredState,
 }
 
@@ -731,6 +870,7 @@ impl fmt::Display for CrossDomainError {
                 Self::InsufficientQuorum => "receipt does not have finality quorum",
                 Self::InvalidReleaseWitness =>
                     "release witness does not satisfy the committed condition",
+                Self::PeerNotArmed => "claim requires proof that the peer leg armed",
                 Self::InvalidStoredState => "stored cross-domain state violates its invariants",
             }
         )

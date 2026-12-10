@@ -156,6 +156,8 @@ fn receipt_json(receipt: &FinalityReceipt) -> Value {
         "event": match receipt.event {
             ReceiptEvent::Prepared => "prepared",
             ReceiptEvent::Claimed => "claimed",
+            ReceiptEvent::Armed => "armed",
+            ReceiptEvent::Refunded => "refunded",
         },
         "sourceStateRoot": hex::encode(receipt.source_state_root),
         "sourceBlockID": hex::encode(receipt.source_block_id),
@@ -446,7 +448,7 @@ fn submit_claim(
     prepare: &CrossDomainPrepareLeg,
     claim: &SettlementOrder,
     witness: &[u8],
-) {
+) -> Result<(), String> {
     let transfer = claim.statement().unwrap();
     let statement = cross_domain_statement(
         b"claim",
@@ -469,11 +471,96 @@ fn submit_claim(
         params,
         statement,
     );
-    state.apply(&transaction, authorizer, 15).unwrap();
+    state.apply(&transaction, authorizer, 15).map(|_| ())
+}
+
+fn refund_transaction(
+    state: &State,
+    authorizer: &QuorumAuthorizer,
+    signers: &BTreeMap<String, defmi::governance::GovernanceSigner>,
+    prepare: &CrossDomainPrepareLeg,
+    refund: &SettlementOrder,
+) -> Vec<u8> {
+    let transfer = refund.statement().unwrap();
+    let statement = cross_domain_statement(
+        b"refund",
+        &prepare.local_leg_id,
+        &transfer,
+        &prepare.local_instruction_digest,
+    );
+    let mut params = Map::new();
+    params.insert(
+        "localLegID".into(),
+        json!(hex::encode(prepare.local_leg_id)),
+    );
+    params.insert("refundOrder".into(), settlement_json(refund));
+    authorized_transaction(
+        state,
+        authorizer,
+        signers,
+        "defmivm.issueCrossDomainRefund",
+        params,
+        statement,
+    )
+}
+
+fn relay_peer(
+    state: &mut State,
+    authorizer: &QuorumAuthorizer,
+    method: &str,
+    receipt: &FinalityReceipt,
+    at: u64,
+) -> Result<(), String> {
+    let transaction = TransactionEnvelope::new(method, json!({
+        "localLegID": hex::encode(receipt.destination_leg_id), "remoteReceipt": receipt_json(receipt),
+    })).unwrap().encode().unwrap();
+    state.apply(&transaction, authorizer, at).map(|_| ())
+}
+
+fn attest_peer(
+    source: &State,
+    receiver: &CrossDomainPrepareLeg,
+    committee: &CrossDomainCommittee,
+    keys: &BTreeMap<[u8; 32], HybridSigner>,
+    event: ReceiptEvent,
+    at: u64,
+) -> FinalityReceipt {
+    let source_leg = source.cross_domain.legs.values().next().unwrap();
+    let receipt = source
+        .cross_domain
+        .receipt_for(
+            source_leg.prepare.local_leg_id,
+            event,
+            defmi::cross_domain::FinalityContext {
+                destination_domain: receiver.local_domain.clone(),
+                destination_leg_id: receiver.local_leg_id,
+                event_binding: event.binding(
+                    receiver.expected_remote_prepare_binding,
+                    receiver.expected_remote_claim_binding,
+                ),
+                source_state_root: source.root(),
+                source_block_id: [at as u8; 32],
+                source_height: at,
+                finalised_at: at,
+                validator_epoch: committee.epoch,
+                committee_digest: committee.digest().unwrap(),
+            },
+        )
+        .unwrap();
+    sign_receipt(receipt, keys)
 }
 
 #[test]
 fn executes_cash_against_securities_across_two_vm_states() {
+    exercise_settlement(false);
+}
+
+#[test]
+fn recovers_an_asymmetrically_armed_settlement_after_restart_and_rotation() {
+    exercise_settlement(true);
+}
+
+fn exercise_settlement(peer_refunds: bool) {
     let (authorizer_a, signers_a) = local_committee();
     let (authorizer_b, signers_b) = local_committee();
     let domain_a = CrossDomain {
@@ -522,6 +609,22 @@ fn executes_cash_against_securities_across_two_vm_states() {
         &domain_b,
         &committee_a,
     );
+
+    for (state, authorizer, signers, domain) in [
+        (&mut cash, &authorizer_a, &signers_a, &domain_a),
+        (&mut securities, &authorizer_b, &signers_b, &domain_b),
+    ] {
+        let tx = authorized_transaction(
+            state,
+            authorizer,
+            signers,
+            "defmivm.issueCrossDomainEnableRecovery",
+            Map::new(),
+            cross_domain_configuration_statement(b"require-peer-finality:v1", &domain.id()),
+        );
+        state.apply(&tx, authorizer, 3).unwrap();
+        assert!(state.cross_domain.peer_finality_required);
+    }
 
     let cash_orders = orders(
         100,
@@ -580,44 +683,22 @@ fn executes_cash_against_securities_across_two_vm_states() {
         &security_orders.0,
     );
 
-    let receipt_a = cash
-        .cross_domain
-        .receipt_for(
-            cash_prepare.local_leg_id,
-            ReceiptEvent::Prepared,
-            defmi::cross_domain::FinalityContext {
-                destination_domain: domain_b.clone(),
-                destination_leg_id: security_prepare.local_leg_id,
-                event_binding: security_prepare.expected_remote_prepare_binding,
-                source_state_root: cash.root(),
-                source_block_id: [91; 32],
-                source_height: 10,
-                finalised_at: 11,
-                validator_epoch: 1,
-                committee_digest: committee_a.digest().unwrap(),
-            },
-        )
-        .unwrap();
-    let receipt_b = securities
-        .cross_domain
-        .receipt_for(
-            security_prepare.local_leg_id,
-            ReceiptEvent::Prepared,
-            defmi::cross_domain::FinalityContext {
-                destination_domain: domain_a.clone(),
-                destination_leg_id: cash_prepare.local_leg_id,
-                event_binding: cash_prepare.expected_remote_prepare_binding,
-                source_state_root: securities.root(),
-                source_block_id: [92; 32],
-                source_height: 20,
-                finalised_at: 11,
-                validator_epoch: 1,
-                committee_digest: committee_b.digest().unwrap(),
-            },
-        )
-        .unwrap();
-    let receipt_a = sign_receipt(receipt_a, &receipt_keys_a);
-    let receipt_b = sign_receipt(receipt_b, &receipt_keys_b);
+    let receipt_a = attest_peer(
+        &cash,
+        &security_prepare,
+        &committee_a,
+        &receipt_keys_a,
+        ReceiptEvent::Prepared,
+        11,
+    );
+    let receipt_b = attest_peer(
+        &securities,
+        &cash_prepare,
+        &committee_b,
+        &receipt_keys_b,
+        ReceiptEvent::Prepared,
+        11,
+    );
 
     let before = cash.clone();
     for mutation in 0..6 {
@@ -656,23 +737,131 @@ fn executes_cash_against_securities_across_two_vm_states() {
     assert!(cash.apply(&transaction, &authorizer_a, 12).is_err());
     assert_eq!(cash, before);
 
-    for (state, authorizer, leg_id, receipt) in [
-        (&mut cash, &authorizer_a, [61; 32], &receipt_b),
-        (&mut securities, &authorizer_b, [62; 32], &receipt_a),
-    ] {
-        let transaction = TransactionEnvelope::new(
-            "defmivm.issueCrossDomainArm",
-            json!({
-                "localLegID": hex::encode(leg_id),
-                "remoteReceipt": receipt_json(receipt),
-            }),
-        )
-        .unwrap()
-        .encode()
-        .unwrap();
-        state.apply(&transaction, authorizer, 12).unwrap();
+    let arm = "defmivm.issueCrossDomainArm";
+    let observe = "defmivm.issueCrossDomainObservePeer";
+    relay_peer(&mut cash, &authorizer_a, arm, &receipt_b, 12).unwrap();
+    let before_claim = cash.clone();
+    assert!(submit_claim(
+        &mut cash,
+        &authorizer_a,
+        &signers_a,
+        &cash_prepare,
+        &cash_orders.1,
+        witness
+    )
+    .is_err());
+    assert_eq!(cash, before_claim);
+    if peer_refunds {
+        let tx = refund_transaction(
+            &cash,
+            &authorizer_a,
+            &signers_a,
+            &cash_prepare,
+            &cash_orders.2,
+        );
+        assert!(cash.apply(&tx, &authorizer_a, 40).is_err());
+        assert_eq!(cash, before_claim);
+        let tx = refund_transaction(
+            &securities,
+            &authorizer_b,
+            &signers_b,
+            &security_prepare,
+            &security_orders.2,
+        );
+        securities.apply(&tx, &authorizer_b, 40).unwrap();
+        let delayed = attest_peer(
+            &securities,
+            &cash_prepare,
+            &committee_b,
+            &receipt_keys_b,
+            ReceiptEvent::Refunded,
+            40,
+        );
+        let (mut rotated, keys) = receipt_committee(domain_b.clone(), 60);
+        rotated.epoch = committee_b.epoch + 1;
+        apply_single(
+            &mut cash,
+            &authorizer_a,
+            &signers_a,
+            "defmivm.issueCrossDomainCommittee",
+            "committee",
+            committee_json(&rotated),
+            cross_domain_configuration_statement(
+                b"remote-committee",
+                &serde_json::to_vec(&rotated).unwrap(),
+            ),
+            41,
+        );
+        let before_relay = cash.clone();
+        assert!(relay_peer(&mut cash, &authorizer_a, observe, &delayed, 42).is_err());
+        assert_eq!(cash, before_relay);
+        let receipt = attest_peer(
+            &securities,
+            &cash_prepare,
+            &rotated,
+            &keys,
+            ReceiptEvent::Refunded,
+            42,
+        );
+        relay_peer(&mut cash, &authorizer_a, observe, &receipt, 42).unwrap();
+        let mut cash = State::decode(&cash.encode().unwrap()).unwrap();
+        let before_replay = cash.clone();
+        assert!(relay_peer(&mut cash, &authorizer_a, observe, &receipt, 43).is_err());
+        assert_eq!(cash, before_replay);
+        let refund = refund_transaction(
+            &cash,
+            &authorizer_a,
+            &signers_a,
+            &cash_prepare,
+            &cash_orders.2,
+        );
+        cash.apply(&refund, &authorizer_a, 43).unwrap();
+        assert!(cash.apply(&refund, &authorizer_a, 44).is_err());
+        for (state, leg, handles, initial) in [
+            (
+                &cash,
+                &cash_prepare,
+                cash_handles,
+                [[31; 32], [32; 32], [33; 32]],
+            ),
+            (
+                &securities,
+                &security_prepare,
+                security_handles,
+                [[41; 32], [42; 32], [43; 32]],
+            ),
+        ] {
+            assert_eq!(
+                state.cross_domain.legs[&leg.local_leg_id].status,
+                LegStatus::Refunded
+            );
+            for (handle, start) in handles.iter().zip(initial) {
+                assert_eq!(state.accounts[&id_key(handle)].commitment, start);
+            }
+            assert_eq!(state.accounts[&id_key(&handles[2])].sequence, 0);
+            assert_eq!(state.operations.len(), 2);
+        }
+        return;
     }
-
+    relay_peer(&mut securities, &authorizer_b, arm, &receipt_a, 12).unwrap();
+    let peer_b = attest_peer(
+        &securities,
+        &cash_prepare,
+        &committee_b,
+        &receipt_keys_b,
+        ReceiptEvent::Armed,
+        13,
+    );
+    let peer_a = attest_peer(
+        &cash,
+        &security_prepare,
+        &committee_a,
+        &receipt_keys_a,
+        ReceiptEvent::Armed,
+        13,
+    );
+    relay_peer(&mut cash, &authorizer_a, observe, &peer_b, 13).unwrap();
+    relay_peer(&mut securities, &authorizer_b, observe, &peer_a, 13).unwrap();
     submit_claim(
         &mut cash,
         &authorizer_a,
@@ -680,7 +869,8 @@ fn executes_cash_against_securities_across_two_vm_states() {
         &cash_prepare,
         &cash_orders.1,
         witness,
-    );
+    )
+    .unwrap();
     submit_claim(
         &mut securities,
         &authorizer_b,
@@ -688,7 +878,8 @@ fn executes_cash_against_securities_across_two_vm_states() {
         &security_prepare,
         &security_orders.1,
         witness,
-    );
+    )
+    .unwrap();
 
     assert_eq!(cash.cross_domain.legs[&[61; 32]].status, LegStatus::Claimed);
     assert_eq!(
@@ -741,27 +932,7 @@ fn refunds_local_reserve_after_remote_partition() {
     );
     submit_prepare(&mut state, &authorizer, &signers, &prepare, &orders.0);
 
-    let transfer = orders.2.statement().unwrap();
-    let statement = cross_domain_statement(
-        b"refund",
-        &prepare.local_leg_id,
-        &transfer,
-        &prepare.local_instruction_digest,
-    );
-    let mut params = Map::new();
-    params.insert(
-        "localLegID".into(),
-        json!(hex::encode(prepare.local_leg_id)),
-    );
-    params.insert("refundOrder".into(), settlement_json(&orders.2));
-    let transaction = authorized_transaction(
-        &state,
-        &authorizer,
-        &signers,
-        "defmivm.issueCrossDomainRefund",
-        params,
-        statement,
-    );
+    let transaction = refund_transaction(&state, &authorizer, &signers, &prepare, &orders.2);
     let before = state.clone();
     assert!(state.apply(&transaction, &authorizer, 39).is_err());
     assert_eq!(state, before);

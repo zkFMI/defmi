@@ -153,6 +153,26 @@ struct AcceptedReceipt {
     after_root: [u8; 32],
 }
 
+impl AcceptedReceipt {
+    fn block_details(&self, id: Id, bytes: &[u8]) -> Result<(u64, String), String> {
+        let block = Block::decode(bytes)?;
+        if id.0 != self.transaction_id
+            || block.id()?.0 != self.block_id
+            || block.height != self.height
+        {
+            return Err("accepted receipt disagrees with the stored block".into());
+        }
+        let transaction = block
+            .transactions
+            .iter()
+            .find(|tx| Id::digest(tx) == id)
+            .ok_or("accepted transaction is missing from its block")?;
+        let envelope = TransactionEnvelope::decode(transaction)?;
+        let at = u64::try_from(block.timestamp).map_err(|_| "invalid accepted block timestamp")?;
+        Ok((at, envelope.method))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JsonRpcRequest {
@@ -1035,6 +1055,15 @@ impl QommVm {
     }
 
     async fn transaction_status(&self, params: &Value) -> Result<Value, RpcFailure> {
+        let include_block = params
+            .get("includeBlockDetails")
+            .map(|v| {
+                v.as_bool().ok_or_else(|| {
+                    RpcFailure::InvalidParams("includeBlockDetails must be a boolean".into())
+                })
+            })
+            .transpose()?
+            .unwrap_or(false);
         let value = params
             .get("txID")
             .and_then(Value::as_str)
@@ -1051,7 +1080,7 @@ impl QommVm {
             let receipt: AcceptedReceipt = serde_json::from_slice(&bytes).map_err(|error| {
                 RpcFailure::Application(format!("stored transition receipt is corrupt: {error}"))
             })?;
-            return Ok(json!({
+            let mut result = json!({
                 "status": "accepted",
                 "txID": id.to_string(),
                 "blockID": Id(receipt.block_id).to_string(),
@@ -1059,7 +1088,23 @@ impl QommVm {
                 "statement": hex::encode(receipt.statement),
                 "beforeRoot": hex::encode(receipt.before_root),
                 "afterRoot": hex::encode(receipt.after_root),
-            }));
+            });
+            if include_block {
+                let block = db
+                    .get(&block_key(Id(receipt.block_id)))
+                    .await
+                    .map_err(|e| {
+                        RpcFailure::Application(format!(
+                            "accepted transaction block unavailable: {e}"
+                        ))
+                    })?;
+                let (at, method) = receipt
+                    .block_details(id, &block)
+                    .map_err(RpcFailure::Application)?;
+                result["acceptedAt"] = json!(at);
+                result["method"] = json!(method);
+            }
+            return Ok(result);
         }
         let guard = self.inner.read().await;
         let runtime = guard
@@ -1482,6 +1527,8 @@ fn canonical_state_snapshot(
                 "armedAt": record.armed_at,
                 "claimedAt": record.claimed_at,
                 "refundedAt": record.refunded_at,
+                "peerFinalityRequired": state.cross_domain.peer_finality_required,
+                "peerFinality": record.peer_finality,
                 "remotePrepareReceipt": record.remote_prepare_receipt.map(hex::encode),
                 "remoteClaimReceipt": record.remote_claim_receipt.map(hex::encode),
             }))

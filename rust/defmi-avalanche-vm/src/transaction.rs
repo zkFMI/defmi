@@ -59,6 +59,8 @@ pub const ISSUE_METHODS: &[&str] = &[
     "defmivm.issueCrossDomainCommittee",
     "defmivm.issueCrossDomainPrepare",
     "defmivm.issueCrossDomainArm",
+    "defmivm.issueCrossDomainEnableRecovery",
+    "defmivm.issueCrossDomainObservePeer",
     "defmivm.issueCrossDomainClaim",
     "defmivm.issueCrossDomainRefund",
     "defmivm.issueCrossDomainObserveClaim",
