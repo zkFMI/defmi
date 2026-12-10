@@ -963,6 +963,7 @@ impl QommVm {
                     "defmivm.asset"
                         | "defmivm.account"
                         | "defmivm.optimisticClaim"
+                        | "defmivm.optimisticExecution"
                         | "defmivm.optimisticPolicy"
                         | "defmivm.optimisticBond"
                         | "defmivm.guarantor"
@@ -1341,6 +1342,14 @@ fn canonical_state_snapshot(
             }))
         }
         "defmivm.listNotes" => note_page_snapshot(state, params, &state_root),
+        "defmivm.optimisticExecution" => {
+            let (network, _) = snapshot_id(params, "network")?;
+            let (application, _) = snapshot_id(params, "application")?;
+            let (job, _) = snapshot_id(params, "job")?;
+            let execution = state.optimistic.registered_execution(network, application, job)
+                .map_err(RpcFailure::Application)?;
+            Ok(json!({"stateRoot":state_root, "acceptedHeight":accepted_height, "execution":execution}))
+        }
         "defmivm.optimisticClaim" => {
             let (id, _) = snapshot_id(params, "claimID")?;
             let claim = state.optimistic.claim(&id).ok_or_else(|| RpcFailure::Application("optimistic claim was not found".into()))?;
@@ -3322,6 +3331,37 @@ mod tests {
         let id = Id([9; 32]);
         assert_eq!(parse_text_id(&id.to_string(), "id").expect("CB58"), id);
         assert_eq!(parse_text_id(&hex::encode(id.0), "id").expect("hex"), id);
+    }
+
+    #[test]
+    fn optimistic_execution_snapshot_preserves_the_registered_parent_and_expiry() {
+        use zkpi_committee::optimistic::{ExecutionContext, OptimisticPolicy, RegisteredExecution};
+        let mut state = State::default();
+        let policy = OptimisticPolicy {
+            network: [1; 32], application: [2; 32], verifier: [3; 32], proposer: [4; 32],
+            bond_asset: [5; 32], proposer_bond: 10, challenger_bond: 3,
+            challenge_window_seconds: 100, response_window_seconds: 10,
+        };
+        let policy_id = state.optimistic.enroll_policy(policy.clone()).unwrap();
+        let registered = RegisteredExecution {
+            policy: policy_id,
+            context: ExecutionContext { network: policy.network, application: policy.application,
+                verifier: policy.verifier, job: [6; 32], input_root: [7; 32], before_state: state.root() },
+            valid_until: 12345,
+        };
+        let query = |state: &State, app| canonical_state_snapshot(
+            state, "defmivm.optimisticExecution",
+            &json!({"network":hex::encode(policy.network), "application":hex::encode(app),
+                    "job":hex::encode(registered.context.job)}), 20, 111, Id([8; 32])
+        ).ok().expect("canonical execution snapshot");
+        assert!(query(&state, policy.application)["execution"].is_null());
+        state.optimistic.register_execution(registered.clone()).unwrap();
+        let restored = State::decode(&state.encode().unwrap()).unwrap();
+        let answer = query(&restored, policy.application);
+        assert_eq!(answer["execution"], serde_json::to_value(&registered).unwrap());
+        assert_eq!(answer["acceptedHeight"], 20);
+        assert_eq!(answer["stateRoot"], hex::encode(restored.root()));
+        assert!(query(&restored, [9; 32])["execution"].is_null());
     }
 
     #[test]
