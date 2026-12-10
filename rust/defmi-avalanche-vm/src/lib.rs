@@ -1,6 +1,8 @@
 //! QOMM's non-EVM Avalanche virtual machine.
 
 pub mod application;
+pub mod application_cash;
+pub mod application_note;
 pub mod block;
 mod execution;
 pub mod genesis;

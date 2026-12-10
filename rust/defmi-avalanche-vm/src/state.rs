@@ -1160,6 +1160,7 @@ impl State {
             .ok_or_else(|| "state transition counter overflow".to_string())?;
         next.validate()?;
         crate::application::validate_host_state(application, &next)?;
+        application.validate_transition(self, &next)?;
         let after_root = next.root();
         *self = next;
         Ok(TransitionReceipt {
