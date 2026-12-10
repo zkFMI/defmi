@@ -465,7 +465,8 @@ pub fn note_ring_root(asset_id: [u8; 32], ring: &[[u8; 32]]) -> Result<[u8; 32],
     Ok(hash.finalize().into())
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NoteSpend {
     pub asset_id: [u8; 32],
     pub ring: Vec<[u8; 32]>,
@@ -588,7 +589,8 @@ impl NoteSpend {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NoteSettlementOrder {
     pub operation_id: [u8; 32],
     pub nullifier: [u8; 32],
