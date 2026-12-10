@@ -202,12 +202,11 @@ impl FundedHold {
             return Err("cash draw or expiry does not match the active hold".into());
         }
         let facility = &state.credit_facilities[&id_key(&self.facility)];
-        if !refund_only
-            && (!matches!(facility.status.as_str(), "active" | "frozen")
-                || now < facility.valid_from
-                || now > facility.valid_until)
-        {
-            return Err("credit facility does not permit collection".into());
+        // Freezes and defaults stop new credit. They cannot withdraw cash
+        // already segregated for an unexpired hold. The native facility
+        // cannot close while it carries an outstanding hold.
+        if !refund_only && facility.status == "closed" {
+            return Err("a closed facility cannot carry a live credit hold".into());
         }
         let returned = difference(self.coverage, paid)?;
         // Prepare every update before changing a native account or facility.
@@ -375,6 +374,22 @@ mod tests {
             .settle(&mut state, recipient, value(40), [12; 32], 7)
             .is_err());
         assert_eq!(settled, state);
+    }
+
+    #[test]
+    fn guarantor_default_cannot_revoke_prefunded_cash() {
+        let (mut state, mut cash, recipient) = provision();
+        cash.fund(&mut state, value(130), 0, 5).unwrap();
+        state
+            .credit_facilities
+            .get_mut(&id_key(&cash.facility))
+            .unwrap()
+            .status = "defaulted".into();
+        cash.settle(&mut state, recipient, value(40), [12; 32], 7)
+            .unwrap();
+        assert_eq!(state.accounts[&id_key(&recipient)].commitment, value(50));
+        assert_eq!(state.accounts[&id_key(&cash.source)].commitment, value(90));
+        cash.validate(&state).unwrap();
     }
 
     #[test]
