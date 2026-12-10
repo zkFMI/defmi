@@ -1,7 +1,7 @@
 use curve25519_dalek::scalar::Scalar;
 use defmi::notes::NoteLedger;
 use defmi::viewing::{
-    check_grant, scan_scope, total_seen, HybridSignature, ScopedWallet, IDENTITY_BYTES,
+    check_grant, scan_scope, try_total_seen, HybridSignature, ScopedWallet, IDENTITY_BYTES,
     SIGNATURE_BYTES,
 };
 use defmi_harness::{parse_value, timing_summary, write_pretty_json, HarnessResult};
@@ -141,7 +141,7 @@ fn run_main() -> HarnessResult<()> {
             scan_ms.push(started.elapsed().as_secs_f64() * 1e3);
         }
         let reached = seen.len();
-        let seen_total = total_seen(&seen);
+        let seen_total = try_total_seen(&seen)?;
         let planted_total = planted[&scope_names[0]];
         let per_note = scan_ms
             .iter()
@@ -158,6 +158,9 @@ fn run_main() -> HarnessResult<()> {
             "notes_in_pool": pool_size,
             "fraction_reached": round_half_even_places(fraction, 4),
             "total_seen": seen_total,
+            "total_received": seen_total,
+            "closing_balance": null,
+            "closing_balance_status": "unavailable: the viewing grant cannot identify spent notes",
             "total_planted_in_that_scope": planted_total,
             "sees_exactly_its_scope": seen_total == planted_total,
             // A viewing grant deliberately has no serial in its return type.

@@ -415,9 +415,18 @@ pub fn scan_scope(
     ledger.scan_view(&grant.view_key, &grant.address, asset_key)
 }
 
-/// What the scope holds, for an auditor that has to put a number in a report.
+/// Total amount ever received at this scope. A view key cannot tell which
+/// notes were spent, so this is not the current or closing balance.
+/// Panics on `u64` overflow; use [`try_total_seen`] to report an error.
 pub fn total_seen(found: &[(usize, u64, Scalar)]) -> u64 {
-    found.iter().map(|(_, value, _)| value).sum()
+    try_total_seen(found).expect("total received exceeds u64")
+}
+
+/// Checked form of [`total_seen`] for callers that must report an error.
+pub fn try_total_seen(found: &[(usize, u64, Scalar)]) -> Result<u64, &'static str> {
+    found.iter().try_fold(0u64, |total, (_, value, _)| {
+        total.checked_add(*value).ok_or("total received exceeds u64")
+    })
 }
 
 /// The commitments for one scope, so an auditor can reconcile it against a
@@ -425,21 +434,32 @@ pub fn total_seen(found: &[(usize, u64, Scalar)]) -> u64 {
 ///
 /// This is the join between the two modules: a scope is a set of positions, and
 /// `reconcile` is what turns a set of positions into agreement with a number.
+/// Its total is gross receipts, not a closing balance. Panics on `u64`
+/// overflow; use [`try_scope_commitments`] to report an error.
 pub fn scope_commitments(
     ledger: &NoteLedger,
     grant: &ViewingGrant,
     asset_key: &Pedersen,
 ) -> (Vec<RistrettoPoint>, Vec<Scalar>, u64) {
+    try_scope_commitments(ledger, grant, asset_key).expect("total received exceeds u64")
+}
+
+/// Checked form of [`scope_commitments`]. Its total is gross receipts, not a
+/// closing balance: the viewing grant does not reveal spent notes.
+pub fn try_scope_commitments(
+    ledger: &NoteLedger,
+    grant: &ViewingGrant,
+    asset_key: &Pedersen,
+) -> Result<(Vec<RistrettoPoint>, Vec<Scalar>, u64), &'static str> {
     let found = scan_scope(ledger, grant, asset_key);
+    let total = try_total_seen(&found)?;
     let mut commitments = Vec::with_capacity(found.len());
     let mut blindings = Vec::with_capacity(found.len());
-    let mut total = 0u64;
     for (_, value, blinding) in &found {
         commitments.push(asset_key.commit_u64(*value, blinding));
         blindings.push(*blinding);
-        total += value;
     }
-    (commitments, blindings, total)
+    Ok((commitments, blindings, total))
 }
 
 // --- outflows, which are a different disclosure and a weaker one -----------

@@ -63,6 +63,38 @@ fn a_scope_sees_its_own_notes_and_no_others() {
 }
 
 #[test]
+fn gross_receipts_reject_u64_overflow() {
+    let found = [(0, u64::MAX, Scalar::ZERO), (1, 1, Scalar::ZERO)];
+    assert_eq!(try_total_seen(&found), Err("total received exceeds u64"));
+}
+
+#[test]
+fn scope_commitments_reject_u64_overflow() {
+    let mut rng = OsRng;
+    let key = asset_key();
+    let mut ledger = NoteLedger::new(Pedersen::new(b"qomm:defmi:note:v1"), 64);
+    let owner = ScopedWallet::new(&mut rng);
+    for value in [u64::MAX, 1] {
+        let blinding = Scalar::random(&mut rng);
+        let note = ledger
+            .build_note(
+                &owner.address("s"),
+                value,
+                key.commit_u64(value, &blinding),
+                &blinding,
+                &mut rng,
+            )
+            .expect("valid note encryption");
+        ledger.add(note);
+    }
+    let grant = owner.grant("s", "an auditor", NOW, 90);
+    assert!(matches!(
+        try_scope_commitments(&ledger, &grant, &key),
+        Err("total received exceeds u64")
+    ));
+}
+
+#[test]
 fn a_scope_key_says_nothing_about_a_sibling_or_the_seed() {
     let first = derive(b"a-seed", b"view", "2026Q3:JPY");
     let second = derive(b"a-seed", b"view", "2026Q4:JPY");

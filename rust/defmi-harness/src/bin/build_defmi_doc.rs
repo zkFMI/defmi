@@ -1330,18 +1330,19 @@ fn build_viewing(out: &mut Document, viewing: Option<&Value>) -> HarnessResult<(
         "sibling. The note construction, the scan and the spend are all unchanged; what changes is ",
         "which address a payer is given.\n"
     ));
-    out.push("| pool | scan | per note | reached | exactly its scope | serials recovered |");
-    out.push("| ---: | ---: | ---: | ---: | :---: | ---: |");
+    out.push("| pool | scan | per note | reached | gross received | closing balance | exactly its scope | serials recovered |");
+    out.push("| ---: | ---: | ---: | ---: | ---: | :---: | :---: | ---: |");
     let scaling = rows(&viewing["scaling"])?;
     for row in scaling {
         out.push(format!(
-            "| {} | {} | {} ms | {} of {} ({:.1}%) | {} | {} |",
+            "| {} | {} | {} ms | {} of {} ({:.1}%) | {} | unavailable | {} | {} |",
             comma_i64(int(&row["pool"])?),
             ms(&row["scan"], 1)?,
             value_display(&row["per_note_ms"]),
             value_display(&row["notes_reached"]),
             comma_i64(int(&row["notes_in_pool"])?),
             num(&row["fraction_reached"])? * 100.0,
+            value_display(row.get("total_received").unwrap_or(&row["total_seen"])),
             if row["sees_exactly_its_scope"].as_bool().unwrap_or(false) {
                 "yes"
             } else {
@@ -1351,6 +1352,7 @@ fn build_viewing(out: &mut Document, viewing: Option<&Value>) -> HarnessResult<(
         ));
     }
     out.push("");
+    out.push("Gross received sums all notes ever delivered to the scope. The grant cannot identify spent notes, so it cannot establish the closing balance.\n");
     let last = scaling.last().ok_or("viewing scaling empty")?;
     out.push(format!(
         concat!(
