@@ -51,6 +51,12 @@ pub trait ApplicationRuntime: Send + Sync {
     /// Reject namespaces the host does not implement.
     fn validate_state(&self, state: &State) -> Result<(), String>;
 
+    /// Read a projection explicitly exposed by this application at an accepted
+    /// state. Applications decide which public fields their clients can query.
+    fn query(&self, _state: &State, _params: &Map<String, Value>) -> Result<Value, String> {
+        Err("this VM has no application query for the request".into())
+    }
+
     /// Update a candidate ledger. The VM commits it only after all validation
     /// succeeds; an error discards both ledger and application changes.
     fn execute(

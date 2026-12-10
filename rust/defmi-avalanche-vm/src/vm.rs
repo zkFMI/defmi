@@ -925,6 +925,16 @@ impl QommVm {
                     .ok_or_else(|| RpcFailure::Application("VM is not initialized".into()))?;
                 Ok(json!({"stateRoot": hex::encode(runtime.last_accepted.state.root())}))
             }
+            "defmivm.queryApplication" => {
+                let params = params.as_object().ok_or_else(|| RpcFailure::InvalidParams(
+                    "application query expects an object".into()))?;
+                let guard = self.inner.read().await;
+                let runtime = guard.as_ref().ok_or_else(|| RpcFailure::Application("VM is not initialized".into()))?;
+                let accepted = &runtime.last_accepted;
+                let result = self.application.query(&accepted.state, params).map_err(RpcFailure::Application)?;
+                Ok(json!({"stateRoot": hex::encode(accepted.state.root()), "acceptedHeight":accepted.block.height,
+                    "blockID":accepted.id.to_string(), "result":result}))
+            }
             "defmivm.stateSyncStatus" => {
                 let guard = self.inner.read().await;
                 let runtime = guard
