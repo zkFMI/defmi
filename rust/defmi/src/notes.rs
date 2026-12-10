@@ -51,6 +51,36 @@ pub struct Address {
     pub opening_public: [u8; RECIPIENT_PUBLIC_BYTES],
 }
 
+/// One-use destination designated before a payment amount is known. The
+/// recipient can scan and spend the resulting ordinary native note.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoverySlot {
+    pub one_time: [u8; 32],
+    pub ephemeral: [u8; 32],
+    pub opening_public: Vec<u8>,
+}
+
+impl RecoverySlot {
+    pub fn new<R: RngCore + CryptoRng>(address: &Address, rng: &mut R) -> Self {
+        let secret = Scalar::random(rng);
+        let shared = scalar_from(b"shared", &[(address.view * secret).compress().as_bytes()]);
+        Self {
+            one_time: (address.spend + G * shared).compress().to_bytes(),
+            ephemeral: (G * secret).compress().to_bytes(),
+            opening_public: address.opening_public.to_vec(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.opening_public.len() != RECIPIENT_PUBLIC_BYTES || self.opening_public.iter().all(|&b| b == 0)
+            || [self.one_time, self.ephemeral].iter().any(|p| *p == [0; 32] || CompressedRistretto(*p).decompress().is_none()) {
+            return Err("invalid one-use recovery note destination");
+        }
+        Ok(())
+    }
+}
+
 /// The two secrets behind an address, split because they do different jobs: the
 /// view key finds your own notes and could be handed to an auditor, while only
 /// the spend key turns a note into a serial number.
@@ -544,13 +574,14 @@ impl NoteLedger {
     fn build_note_inner<R: RngCore + CryptoRng>(&self, address: &Address,
         value: u64, value_commitment: RistrettoPoint, effective_blinding: &Scalar,
         asset: Option<(&[u8; 32], &Scalar)>, rng: &mut R) -> Result<Note, &'static str> {
-        let ephemeral_secret = Scalar::random(rng);
-        let ephemeral = G * ephemeral_secret;
-        let shared = scalar_from(
-            b"shared",
-            &[(address.view * ephemeral_secret).compress().as_bytes()],
-        );
-        let one_time = self.one_time_point(address, &shared);
+        let slot = RecoverySlot::new(address, rng);
+        Self::note_to_slot(&slot, value, value_commitment, effective_blinding, asset)
+    }
+
+    fn note_to_slot(slot: &RecoverySlot, value: u64, value_commitment: RistrettoPoint,
+        effective_blinding: &Scalar, asset: Option<(&[u8; 32], &Scalar)>) -> Result<Note, &'static str> {
+        let one_time = CompressedRistretto(slot.one_time).decompress().ok_or("invalid destination key")?;
+        let ephemeral = CompressedRistretto(slot.ephemeral).decompress().ok_or("invalid destination ephemeral")?;
         let context = opening_context(&one_time, &value_commitment, &ephemeral);
         let mut payload = zeroize::Zeroizing::new(Vec::with_capacity(CONFIDENTIAL_OPENING_BYTES));
         if let Some((id, gamma)) = asset {
@@ -561,7 +592,7 @@ impl NoteLedger {
         payload.extend_from_slice(&value.to_be_bytes());
         payload.extend_from_slice(effective_blinding.as_bytes());
         let encrypted_opening = SealedMessage::seal(
-            &address.opening_public,
+            &slot.opening_public,
             SealingPurpose::NoteOpening,
             &context,
             payload.as_ref(),
@@ -822,6 +853,7 @@ impl NoteLedger {
             eligibility,
             context,
             None,
+            None,
             rng,
         )
     }
@@ -859,6 +891,7 @@ impl NoteLedger {
             eligibility,
             context,
             None,
+            None,
             rng,
         )
     }
@@ -873,7 +906,22 @@ impl NoteLedger {
             return Err("confidential spend asset and tag differ");
         }
         self.build_spend_constrained_inner(ring, index, opening, tag, gamma, outputs,
-            &[], eligibility, context, Some(asset_id), rng)
+            &[], eligibility, context, Some(asset_id), None, rng)
+    }
+
+    /// The first output carries the approved commitment to the destination
+    /// fixed by the provider. Every other output uses a fresh native note key.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_recovery_spend<R: RngCore + CryptoRng>(
+        &self, ring: &[usize], index: usize, opening: &Opening, outputs: &[(Address, u64)],
+        recovery: &RecoverySlot, paid_blinding: Scalar, eligibility: &[bool], context: &[u8], rng: &mut R,
+    ) -> Result<Spend, &'static str> {
+        recovery.validate()?;
+        if outputs.is_empty() { return Err("missing recovery output"); }
+        let mut blindings = vec![paid_blinding];
+        blindings.extend((1..outputs.len()).map(|_| Scalar::random(&mut *rng)));
+        self.build_spend_constrained_inner(ring, index, opening, &self.key.g, &Scalar::ZERO,
+            outputs, &blindings, eligibility, context, None, Some(recovery), rng)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -889,6 +937,7 @@ impl NoteLedger {
         eligibility: &[bool],
         context: &[u8],
         asset_id: Option<&[u8; 32]>,
+        recovery: Option<&RecoverySlot>,
         rng: &mut R,
     ) -> Result<Spend, &'static str> {
         if ring.len() != eligibility.len() || ring.iter().any(|i| *i >= self.notes.len()) {
@@ -939,16 +988,16 @@ impl NoteLedger {
 
         let mut notes = Vec::with_capacity(outputs.len());
         let mut commitments = Vec::with_capacity(outputs.len());
-        for ((address, value), blinding) in outputs.iter().zip(blindings.iter()) {
+        for (position, ((address, value), blinding)) in outputs.iter().zip(&blindings).enumerate() {
             let commitment = tagged.commit_u64(*value, blinding);
-            notes.push(self.build_note_inner(
-                address,
-                *value,
-                commitment,
-                &(gamma * Scalar::from(*value) + blinding),
-                asset_id.map(|id| (id, gamma)),
-                rng,
-            )?);
+            let effective = gamma * Scalar::from(*value) + blinding;
+            let asset = asset_id.map(|id| (id, gamma));
+            let note = if let Some(slot) = recovery.filter(|_| position == 0) {
+                Self::note_to_slot(slot, *value, commitment, &effective, asset)?
+            } else {
+                self.build_note_inner(address, *value, commitment, &effective, asset, rng)?
+            };
+            notes.push(note);
             commitments.push(commitment);
         }
         let residual = pseudo - commitments.iter().sum::<RistrettoPoint>();

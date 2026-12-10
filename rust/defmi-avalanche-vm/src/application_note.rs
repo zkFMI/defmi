@@ -72,6 +72,65 @@ impl ReceivableSpend {
         context: [u8; 32],
         rng: &mut R,
     ) -> Result<Self, String> {
+        Self::build_with_recovery(
+            wallet_ledger,
+            receivable_note,
+            ring,
+            asset_id,
+            input_lock,
+            output_lock,
+            opening,
+            destinations,
+            None,
+            context,
+            rng,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_recovery<R: rand_core::RngCore + rand_core::CryptoRng>(
+        wallet_ledger: &NoteLedger,
+        receivable_note: [u8; 32],
+        ring: &[NoteOutput],
+        asset_id: [u8; 32],
+        input_lock: [u8; 32],
+        output_lock: [u8; 32],
+        opening: &Opening,
+        destinations: &[(Address, u64)],
+        recovery: &defmi::notes::RecoverySlot,
+        paid_blinding: Scalar,
+        context: [u8; 32],
+        rng: &mut R,
+    ) -> Result<Self, String> {
+        Self::build_with_recovery(
+            wallet_ledger,
+            receivable_note,
+            ring,
+            asset_id,
+            input_lock,
+            output_lock,
+            opening,
+            destinations,
+            Some((recovery, paid_blinding)),
+            context,
+            rng,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_with_recovery<R: rand_core::RngCore + rand_core::CryptoRng>(
+        wallet_ledger: &NoteLedger,
+        receivable_note: [u8; 32],
+        ring: &[NoteOutput],
+        asset_id: [u8; 32],
+        input_lock: [u8; 32],
+        output_lock: [u8; 32],
+        opening: &Opening,
+        destinations: &[(Address, u64)],
+        recovery: Option<(&defmi::notes::RecoverySlot, Scalar)>,
+        context: [u8; 32],
+        rng: &mut R,
+    ) -> Result<Self, String> {
         if !NOTE_AMOUNT_BITS.contains(&wallet_ledger.bits) {
             return Err("receivable note wallet uses an unsupported amount range".into());
         }
@@ -103,8 +162,19 @@ impl ReceivableSpend {
             .map(|position| position == target_position)
             .collect::<Vec<_>>();
         let key = Pedersen::new(b"qomm:defmi:v1");
-        let spend = wallet_ledger
-            .build_spend_constrained(
+        let spend = match recovery {
+            Some((slot, blinding)) => wallet_ledger.build_recovery_spend(
+                &indexes,
+                indexes[target_position],
+                opening,
+                destinations,
+                slot,
+                blinding,
+                &eligibility,
+                &context,
+                rng,
+            ),
+            None => wallet_ledger.build_spend_constrained(
                 &indexes,
                 indexes[target_position],
                 opening,
@@ -114,8 +184,9 @@ impl ReceivableSpend {
                 &eligibility,
                 &context,
                 rng,
-            )
-            .map_err(str::to_string)?;
+            ),
+        }
+        .map_err(str::to_string)?;
         Self::from_spend(
             receivable_note,
             ring,
@@ -503,6 +574,37 @@ mod tests {
             NoteOutput::from_note(&wallet_ledger.notes[input_index], asset_id, input_lock).unwrap(),
             NoteOutput::from_note(&wallet_ledger.notes[decoy_index], asset_id, input_lock).unwrap(),
         ];
+        let recovery = defmi::notes::RecoverySlot::new(&recipient.address, &mut rng);
+        let claim_blind = Scalar::from(43u64);
+        let assigned = ReceivableSpend::build_recovery(
+            &wallet_ledger,
+            input_id,
+            &ring,
+            asset_id,
+            input_lock,
+            output_lock,
+            &input_opening,
+            &[(recipient.address, 25), (holder.address, 15)],
+            &recovery,
+            claim_blind,
+            context,
+            &mut rng,
+        )
+        .unwrap();
+        assert_eq!(assigned.outputs[0].one_time, recovery.one_time);
+        assert_eq!(assigned.outputs[0].ephemeral, recovery.ephemeral);
+        assert_eq!(
+            assigned.outputs[0].value_commitment,
+            key.commit_u64(25, &claim_blind).compress().to_bytes()
+        );
+        let mut delivered = NoteLedger::new(key.clone(), 32);
+        for n in &assigned.outputs {
+            delivered.add(n.to_note().unwrap());
+        }
+        let recovered = delivered.scan(&recipient, &key);
+        let change = delivered.scan(&holder, &key);
+        assert_eq!((recovered.len(), recovered[0].1.value), (1, 25));
+        assert_eq!((change.len(), change[0].1.value), (1, 15));
         let spend = ReceivableSpend::build(
             &wallet_ledger,
             input_id,
