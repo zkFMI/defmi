@@ -53,6 +53,7 @@ use crate::{
     block::{Block, MAX_BLOCK_BYTES, MAX_TRANSACTIONS, MAX_TRANSACTION_BYTES},
     genesis::Genesis,
     id::Id,
+    rejections::RejectionLog,
     state::{id_key, State, TransitionReceipt},
     state_store::{load_state, stage_state, PersistedStateError},
     state_sync::{build_summary, decode_snapshot, ChunkRequest, ChunkResponse, StateSummary},
@@ -113,7 +114,7 @@ struct Runtime {
     mempool: VecDeque<Vec<u8>>,
     pending: BTreeSet<Id>,
     processing: BTreeMap<Id, Vec<u8>>,
-    rejected: BTreeMap<Id, String>,
+    rejected: RejectionLog,
     peers: BTreeSet<Vec<u8>>,
     engine_events: VecDeque<wire::Message>,
     ongoing_sync: Option<StateSummary>,
@@ -795,7 +796,7 @@ impl QommVm {
             if runtime.mempool.len() >= MAX_MEMPOOL_TRANSACTIONS {
                 return Err("DeFMI pending transaction pool is full".into());
             }
-            runtime.rejected.remove(&id);
+            runtime.rejected.forget(&id);
             runtime.pending.insert(id);
             runtime.mempool.push_back(bytes.clone());
         }
@@ -1125,8 +1126,8 @@ impl QommVm {
             ("pending", None)
         } else if runtime.processing.contains_key(&id) {
             ("processing", None)
-        } else if let Some(reason) = runtime.rejected.get(&id) {
-            ("rejected", Some(reason.clone()))
+        } else if let Some(reason) = runtime.rejected.reason(&id) {
+            ("rejected", Some(reason.to_string()))
         } else {
             ("unknown", None)
         };
@@ -2457,7 +2458,7 @@ impl Vm for QommVm {
             mempool: VecDeque::new(),
             pending: BTreeSet::new(),
             processing: BTreeMap::new(),
-            rejected: BTreeMap::new(),
+            rejected: RejectionLog::new(MAX_REJECTIONS),
             peers: BTreeSet::new(),
             engine_events: VecDeque::new(),
             ongoing_sync,
@@ -2660,15 +2661,9 @@ impl Vm for QommVm {
                         // transaction before the local proposer drains its
                         // copy. It is an accepted duplicate, not an application
                         // rejection; the persisted receipt is authoritative.
-                        runtime.rejected.remove(&id);
+                        runtime.rejected.forget(&id);
                     }
-                    Err(reason) => {
-                        runtime.rejected.insert(id, reason);
-                        while runtime.rejected.len() > MAX_REJECTIONS {
-                            let oldest = *runtime.rejected.keys().next().expect("non-empty");
-                            runtime.rejected.remove(&oldest);
-                        }
-                    }
+                    Err(reason) => runtime.rejected.record(id, reason),
                 }
             }
             if transactions.is_empty() {
@@ -3215,7 +3210,7 @@ impl Vm for QommVm {
         for receipt in &block.receipts {
             runtime.pending.remove(&receipt.transaction_id);
             runtime.processing.remove(&receipt.transaction_id);
-            runtime.rejected.remove(&receipt.transaction_id);
+            runtime.rejected.forget(&receipt.transaction_id);
         }
         runtime.last_accepted = block;
         runtime.preferred = id;
