@@ -1122,23 +1122,45 @@ impl QommVm {
         let runtime = guard
             .as_ref()
             .ok_or_else(|| RpcFailure::Application("VM is not initialized".into()))?;
-        let (status, reason) = if runtime.pending.contains(&id) {
-            ("pending", None)
-        } else if runtime.processing.contains_key(&id) {
-            ("processing", None)
-        } else if let Some(reason) = runtime.rejected.reason(&id) {
-            ("rejected", Some(reason.to_string()))
-        } else {
-            ("unknown", None)
-        };
+        let (status, reason) = status_without_receipt(
+            &runtime.last_accepted.state,
+            &runtime.pending,
+            &runtime.processing,
+            &runtime.rejected,
+            &id,
+        );
         let mut result = json!({"status": status, "txID": id.to_string()});
         if let Some(reason) = reason {
             result
                 .as_object_mut()
                 .expect("object")
-                .insert("reason".into(), Value::String(reason));
+                .insert("reason".into(), Value::String(reason.to_string()));
         }
         Ok(result)
+    }
+}
+
+/// What this node says of a transaction it holds no acceptance receipt for.
+/// The accepted state names every transaction ever applied, so a node that
+/// state-synced or was restored past the transaction's block still answers
+/// `accepted`; only the block details a receipt carries are beyond it.
+fn status_without_receipt<'a>(
+    accepted: &State,
+    pending: &BTreeSet<Id>,
+    processing: &BTreeMap<Id, Vec<u8>>,
+    rejected: &'a RejectionLog,
+    id: &Id,
+) -> (&'static str, Option<&'a str>) {
+    if accepted.applied_transactions.contains(&id.0) {
+        ("accepted", None)
+    } else if pending.contains(id) {
+        ("pending", None)
+    } else if processing.contains_key(id) {
+        ("processing", None)
+    } else if let Some(reason) = rejected.reason(id) {
+        ("rejected", Some(reason))
+    } else {
+        ("unknown", None)
     }
 }
 
@@ -3322,6 +3344,28 @@ mod tests {
         assert_eq!(&block_key(id)[..PREFIX_BLOCK.len()], PREFIX_BLOCK);
         assert_eq!(&height_key(42)[PREFIX_HEIGHT.len()..], &42u64.to_be_bytes());
         assert_ne!(block_key(id), state_key(id));
+    }
+
+    #[test]
+    fn a_transaction_in_the_canonical_state_is_accepted_without_a_local_receipt() {
+        let id = Id([3; 32]);
+        let other = Id([4; 32]);
+        let mut state = State::default();
+        let pending = BTreeSet::from([other]);
+        let processing = BTreeMap::new();
+        let mut rejected = RejectionLog::new(4);
+        // A node that state-synced or was restored past the block holds the
+        // state that applied the transaction and no receipt for it. A resend
+        // it then refuses as already applied must not turn the answer around.
+        rejected.record(id, "already applied".into());
+        let status = |state: &State, id: &Id| {
+            status_without_receipt(state, &pending, &processing, &rejected, id)
+        };
+        assert_eq!(status(&state, &id), ("rejected", Some("already applied")));
+        state.applied_transactions.insert(id.0);
+        assert_eq!(status(&state, &id), ("accepted", None));
+        assert_eq!(status(&state, &other), ("pending", None));
+        assert_eq!(status(&state, &Id([5; 32])), ("unknown", None));
     }
 
     #[test]
