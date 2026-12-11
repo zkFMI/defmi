@@ -21,7 +21,7 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use curve25519_dalek::scalar::Scalar;
 use defmi::{
-    note_chain::{note_ring_root, NoteOutput},
+    note_chain::{note_ring_root, note_spend_dimensions_are_canonical, NoteOutput},
     notes::{
         decode_spend_proof, encode_spend_proof, Address, Note, NoteLedger, Opening, Spend,
         SpendProof,
@@ -222,6 +222,10 @@ impl ReceivableSpend {
                 .collect::<Result<Vec<_>, _>>()?,
             proof: BASE64.encode(proof),
         };
+        // The membership proof pads a ring to the next power of two, so it
+        // verifies for ring sizes the ledger refuses. Every package leaves
+        // through here, and none leaves with dimensions the ledger refuses.
+        candidate.require_canonical_dimensions()?;
         candidate.verify_against_ring(
             ring,
             receivable_note,
@@ -373,21 +377,23 @@ impl ReceivableSpend {
         Ok(())
     }
 
+    /// The native note rail's one rule for ring and output counts, applied
+    /// identically where a package is built and where the ledger reads it.
+    fn require_canonical_dimensions(&self) -> Result<(), String> {
+        if note_spend_dimensions_are_canonical(&self.ring, self.outputs.len()) {
+            Ok(())
+        } else {
+            Err("receivable spend ring or output dimensions are invalid".into())
+        }
+    }
+
     fn canonical_ring(
         &self,
         state: &State,
         asset_id: [u8; 32],
         output_lock: [u8; 32],
     ) -> Result<Vec<NoteOutput>, String> {
-        if self.ring.len() < 2
-            || self.ring.len() > 64
-            || !self.ring.len().is_power_of_two()
-            || self.ring.iter().copied().collect::<BTreeSet<_>>().len() != self.ring.len()
-            || self.outputs.is_empty()
-            || self.outputs.len() > 4
-        {
-            return Err("receivable spend ring or output dimensions are invalid".into());
-        }
+        self.require_canonical_dimensions()?;
         let mut ring = Vec::with_capacity(self.ring.len());
         for note_id in &self.ring {
             let record = state
@@ -507,206 +513,4 @@ fn verify_note_proof<R: rand_core::RngCore + rand_core::CryptoRng>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::{AssetRecord, NoteRecord};
-    use curve25519_dalek::scalar::Scalar;
-    use curve25519_dalek::traits::Identity;
-    use defmi::notes::Wallet;
-    use rand_chacha::ChaCha20Rng;
-    use rand_core::SeedableRng;
-
-    fn note_record(output: &NoteOutput) -> NoteRecord {
-        NoteRecord {
-            asset_id: output.asset_id,
-            one_time: output.one_time,
-            value_commitment: output.value_commitment,
-            ephemeral: output.ephemeral,
-            encrypted_opening: output.encrypted_opening.clone(),
-            lock_id: output.lock_id,
-        }
-    }
-
-    #[test]
-    fn native_receivable_spend_applies_and_replay_or_mutation_fails_closed() {
-        let mut rng = ChaCha20Rng::from_seed([91; 32]);
-        let key = Pedersen::new(b"qomm:defmi:v1");
-        let asset_id = [11; 32];
-        let context = [12; 32];
-        let statement = [13; 32];
-        let input_lock = [0; 32];
-        let output_lock = [0; 32];
-        let holder = Wallet::new(&mut rng);
-        let decoy = Wallet::new(&mut rng);
-        let recipient = Wallet::new(&mut rng);
-        let input_blinding = Scalar::from(27_u64);
-        let decoy_blinding = Scalar::from(28_u64);
-        let mut wallet_ledger = NoteLedger::new(key.clone(), 32);
-        let input_note = wallet_ledger
-            .build_note(
-                &holder.address,
-                40,
-                key.commit_u64(40, &input_blinding),
-                &input_blinding,
-                &mut rng,
-            )
-            .unwrap();
-        let input_id = NoteOutput::from_note(&input_note, asset_id, input_lock)
-            .unwrap()
-            .note_id;
-        let input_opening = Opening {
-            value: 40,
-            blinding: input_blinding,
-            serial: holder.serial(&input_note.ephemeral),
-        };
-        let decoy_note = wallet_ledger
-            .build_note(
-                &decoy.address,
-                75,
-                key.commit_u64(75, &decoy_blinding),
-                &decoy_blinding,
-                &mut rng,
-            )
-            .unwrap();
-        let input_index = wallet_ledger.add(input_note);
-        let decoy_index = wallet_ledger.add(decoy_note);
-        let ring = vec![
-            NoteOutput::from_note(&wallet_ledger.notes[input_index], asset_id, input_lock).unwrap(),
-            NoteOutput::from_note(&wallet_ledger.notes[decoy_index], asset_id, input_lock).unwrap(),
-        ];
-        let recovery = defmi::notes::RecoverySlot::new(&recipient.address, &mut rng);
-        let claim_blind = Scalar::from(43u64);
-        let assigned = ReceivableSpend::build_recovery(
-            &wallet_ledger,
-            input_id,
-            &ring,
-            asset_id,
-            input_lock,
-            output_lock,
-            &input_opening,
-            &[(recipient.address, 25), (holder.address, 15)],
-            &recovery,
-            claim_blind,
-            context,
-            &mut rng,
-        )
-        .unwrap();
-        assert_eq!(assigned.outputs[0].one_time, recovery.one_time);
-        assert_eq!(assigned.outputs[0].ephemeral, recovery.ephemeral);
-        assert_eq!(
-            assigned.outputs[0].value_commitment,
-            key.commit_u64(25, &claim_blind).compress().to_bytes()
-        );
-        let mut delivered = NoteLedger::new(key.clone(), 32);
-        for n in &assigned.outputs {
-            delivered.add(n.to_note().unwrap());
-        }
-        let recovered = delivered.scan(&recipient, &key);
-        let change = delivered.scan(&holder, &key);
-        assert_eq!((recovered.len(), recovered[0].1.value), (1, 25));
-        assert_eq!((change.len(), change[0].1.value), (1, 15));
-        let spend = ReceivableSpend::build(
-            &wallet_ledger,
-            input_id,
-            &ring,
-            asset_id,
-            input_lock,
-            output_lock,
-            &input_opening,
-            &[(recipient.address.clone(), 40)],
-            context,
-            &mut rng,
-        )
-        .unwrap();
-
-        let mut state = State::default();
-        state.assets.insert(
-            id_key(&asset_id),
-            AssetRecord {
-                code: "REC".into(),
-                kind: "security".into(),
-                decimals: 0,
-                terms_digest: [14; 32],
-                active: true,
-            },
-        );
-        for output in &ring {
-            state
-                .notes
-                .insert(id_key(&output.note_id), note_record(output));
-        }
-        let initial_root = state.root();
-        let before_spend = state.clone();
-        let applied = spend.verify_and_apply(
-            &mut state,
-            input_id,
-            asset_id,
-            input_lock,
-            output_lock,
-            context,
-            100,
-            statement,
-        );
-        assert!(applied.is_ok());
-        assert_eq!(state.note_serials.len(), 1);
-        assert_eq!(state.notes.len(), ring.len() + 1);
-        assert_ne!(state.root(), initial_root);
-        state.validate().unwrap();
-
-        let settled_root = state.root();
-        assert!(spend
-            .verify_and_apply(
-                &mut state,
-                input_id,
-                asset_id,
-                input_lock,
-                output_lock,
-                context,
-                100,
-                [15; 32],
-            )
-            .unwrap_err()
-            .contains("serial was already used"));
-        assert_eq!(state.root(), settled_root);
-
-        let mut wrong_note = spend.clone();
-        let encoded = BASE64.decode(&wrong_note.proof).unwrap();
-        let mut proof = decode_spend_proof(&encoded).unwrap();
-        proof.tag = curve25519_dalek::ristretto::RistrettoPoint::identity();
-        wrong_note.proof = BASE64.encode(encode_spend_proof(&proof).unwrap());
-        let mut wrong_generator_state = before_spend.clone();
-        let root_before_bad_generator = wrong_generator_state.root();
-        assert!(wrong_note
-            .verify_and_apply(
-                &mut wrong_generator_state,
-                input_id,
-                asset_id,
-                input_lock,
-                output_lock,
-                context,
-                100,
-                [16; 32],
-            )
-            .unwrap_err()
-            .contains("non-canonical amount generator"));
-        assert_eq!(wrong_generator_state.root(), root_before_bad_generator);
-
-        let wrong_target = spend;
-        let mut unchanged = before_spend;
-        let root_before_wrong_target = unchanged.root();
-        assert!(wrong_target
-            .verify_and_apply(
-                &mut unchanged,
-                ring[1].note_id,
-                asset_id,
-                input_lock,
-                output_lock,
-                context,
-                100,
-                statement,
-            )
-            .unwrap_err()
-            .contains("every supported amount range"));
-        assert_eq!(unchanged.root(), root_before_wrong_target);
-    }
-}
+mod tests;

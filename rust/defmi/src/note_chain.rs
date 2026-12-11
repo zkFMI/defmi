@@ -450,8 +450,27 @@ impl NoteIssuance {
     }
 }
 
+/// Smallest and largest public ring a native note spend may name.
+pub const MIN_NOTE_RING: usize = 2;
+pub const MAX_NOTE_RING: usize = 64;
+/// Most output notes a single native note spend may create.
+pub const MAX_NOTE_SPEND_OUTPUTS: usize = 4;
+
+/// The one rule for the public dimensions of a native note spend: a ring of
+/// 2, 4, …, 64 distinct canonical note identifiers and one to four outputs.
+/// The membership proof pads a ring to the next power of two and so verifies
+/// for sizes this rule refuses; the rule is therefore applied by name, both
+/// where consensus reads a spend and where a builder hands one out, so that a
+/// spend consensus would refuse on its dimensions is never assembled.
+pub fn note_spend_dimensions_are_canonical(ring: &[[u8; 32]], outputs: usize) -> bool {
+    (MIN_NOTE_RING..=MAX_NOTE_RING).contains(&ring.len())
+        && ring.len().is_power_of_two()
+        && ring.iter().collect::<BTreeSet<_>>().len() == ring.len()
+        && (1..=MAX_NOTE_SPEND_OUTPUTS).contains(&outputs)
+}
+
 pub fn note_ring_root(asset_id: [u8; 32], ring: &[[u8; 32]]) -> Result<[u8; 32], String> {
-    if asset_id == ZERO || ring.len() < 2 || ring.len() > 64 {
+    if asset_id == ZERO || ring.len() < MIN_NOTE_RING || ring.len() > MAX_NOTE_RING {
         return Err("note ring has invalid dimensions".into());
     }
     let mut hash = Sha256::new();
@@ -549,12 +568,7 @@ impl NoteSpend {
             || self.ring_root == ZERO
             || self.serial_point == ZERO
             || self.proof_digest == ZERO
-            || self.ring.len() < 2
-            || self.ring.len() > 64
-            || !self.ring.len().is_power_of_two()
-            || self.outputs.is_empty()
-            || self.outputs.len() > 4
-            || self.ring.iter().copied().collect::<BTreeSet<_>>().len() != self.ring.len()
+            || !note_spend_dimensions_are_canonical(&self.ring, self.outputs.len())
             || self
                 .outputs
                 .iter()

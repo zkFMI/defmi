@@ -4,9 +4,10 @@ use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT as G;
 use curve25519_dalek::scalar::Scalar;
 use defmi::note_chain::{
     escrow_claim_serial, materialize_claim, note_claim_recipient_commitment, note_ring_root,
-    verify_claim_materialization, ClaimAuthorizationCommitment, CsdIssuerDefinition,
-    DelegatedNoteSettlementOrder, EscrowClaimSpend, NoteClaim, NoteClaimKind, NoteIssuance,
-    NoteOutput, NoteSettlementOrder, NoteSpend,
+    note_spend_dimensions_are_canonical, verify_claim_materialization,
+    ClaimAuthorizationCommitment, CsdIssuerDefinition, DelegatedNoteSettlementOrder,
+    EscrowClaimSpend, NoteClaim, NoteClaimKind, NoteIssuance, NoteOutput, NoteSettlementOrder,
+    NoteSpend,
 };
 use defmi::notes::{NoteLedger, Wallet};
 use ed25519_dalek::{Signature, SigningKey};
@@ -372,6 +373,87 @@ fn note_consolidation_preserves_the_exact_commitment_sum() {
         .body()
         .unwrap_err()
         .contains("changes the committed value"));
+}
+
+/// The dimensions consensus accepts are written out here rather than derived
+/// from the rule under test: six ring sizes and four output counts, nothing
+/// else. Both the named rule and the spend validation that calls it must
+/// agree with this table on every size up to and beyond the bound.
+#[test]
+fn note_spend_dimensions_accept_exactly_the_published_table() {
+    const RINGS: [usize; 6] = [2, 4, 8, 16, 32, 64];
+    const OUTPUTS: [usize; 4] = [1, 2, 3, 4];
+    let asset = id("note-dimension-asset");
+    let ring_of = |size: usize| {
+        (0..size)
+            .map(|index| id(&format!("note-dimension-ring-{index}")))
+            .collect::<Vec<_>>()
+    };
+    let outputs_of = |count: usize| {
+        (0..count)
+            .map(|index| {
+                let mut output = NoteOutput {
+                    note_id: [0; 32],
+                    asset_id: asset,
+                    one_time: id(&format!("note-dimension-one-time-{index}")),
+                    value_commitment: (G * Scalar::from(index as u64 + 7)).compress().to_bytes(),
+                    ephemeral: id(&format!("note-dimension-ephemeral-{index}")),
+                    encrypted_opening: zkpi_committee::standing_pool::NoteOpening::Recipient(
+                        zkfmi_crypto::test_support::note_envelope(),
+                    ),
+                    lock_id: [0; 32],
+                };
+                output.note_id = output.derived_id().unwrap();
+                output
+            })
+            .collect::<Vec<_>>()
+    };
+    let spend_of = |ring: Vec<[u8; 32]>, outputs: Vec<NoteOutput>| NoteSpend {
+        asset_id: asset,
+        // A ring the root function itself refuses still reaches validation
+        // with a non-empty root, so the refusal observed is the dimension one.
+        ring_root: note_ring_root(asset, &ring).unwrap_or(id("note-dimension-root")),
+        ring,
+        serial_point: (G * Scalar::from(41_u64)).compress().to_bytes(),
+        input_lock_id: [0; 32],
+        proof_digest: id("note-dimension-proof"),
+        outputs,
+    };
+
+    let mut accepted = 0;
+    for size in (0..=66).chain([127, 128, 129, 256]) {
+        for count in 0..=6 {
+            let table = RINGS.contains(&size) && OUTPUTS.contains(&count);
+            let ring = ring_of(size);
+            assert_eq!(
+                note_spend_dimensions_are_canonical(&ring, count),
+                table,
+                "rule at ring {size}, outputs {count}"
+            );
+            let validated = spend_of(ring, outputs_of(count)).validate();
+            assert_eq!(
+                validated.is_ok(),
+                table,
+                "validation at ring {size}, outputs {count}: {validated:?}"
+            );
+            accepted += usize::from(table);
+        }
+    }
+    assert_eq!(accepted, RINGS.len() * OUTPUTS.len());
+
+    // A ring of an accepted size that names one note twice is refused, at
+    // every position the repeat can take.
+    for size in RINGS {
+        for repeat in 1..size {
+            let mut ring = ring_of(size);
+            ring[repeat] = ring[0];
+            assert!(!note_spend_dimensions_are_canonical(&ring, 1));
+            assert!(spend_of(ring, outputs_of(1))
+                .validate()
+                .unwrap_err()
+                .contains("incomplete, duplicated, or malformed"));
+        }
+    }
 }
 
 #[test]
