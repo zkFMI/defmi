@@ -5612,9 +5612,8 @@ impl DefmiFacility {
                     || "idempotent credit amendment has no facility state".to_string(),
                 );
             }
-            if amendment.effective_at > now
+            if !crate::signed_time_has_arrived(amendment.effective_at, now)
                 || amendment.after_valid_until < now
-                || now > i64::MAX as u64
                 || amendment.after_valid_until > i64::MAX as u64
             {
                 return Err(
@@ -5739,7 +5738,7 @@ impl DefmiFacility {
                 return Self::load_credit_facility(&database, &control.facility_id)?
                     .ok_or_else(|| "idempotent credit control has no facility state".to_string());
             }
-            if control.effective_at > now || now > i64::MAX as u64 {
+            if !crate::signed_time_has_arrived(control.effective_at, now) {
                 return Err("credit control is not yet effective or cannot be stored".into());
             }
             let before_root = Self::calculate_root(&database)?;

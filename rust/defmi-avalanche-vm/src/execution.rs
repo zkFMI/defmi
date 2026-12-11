@@ -6653,7 +6653,7 @@ fn control_credit(
     control.unsigned_body()?;
     let statement = control.statement()?;
     authorize(state, params, statement, authorizer)?;
-    if control.effective_at > timestamp {
+    if !defmi::signed_time_has_arrived(control.effective_at, timestamp) {
         return Err("credit control is not yet effective".into());
     }
     if state
@@ -6796,7 +6796,9 @@ fn amend_credit(
     amendment.unsigned_body()?;
     let statement = amendment.statement()?;
     authorize(state, params, statement, authorizer)?;
-    if amendment.effective_at > timestamp || amendment.after_valid_until < timestamp {
+    if !defmi::signed_time_has_arrived(amendment.effective_at, timestamp)
+        || amendment.after_valid_until < timestamp
+    {
         return Err("credit amendment is not effective or has expired".into());
     }
     if state

@@ -383,7 +383,9 @@ impl FinalityReceipt {
         {
             return Err(CrossDomainError::WrongCommittee);
         }
-        if self.finalised_at > now || self.signatures.len() > committee.members.len() {
+        if !crate::signed_time_has_arrived(self.finalised_at, now)
+            || self.signatures.len() > committee.members.len()
+        {
             return Err(CrossDomainError::InvalidReceipt);
         }
         let message = self.signing_digest();
@@ -560,7 +562,7 @@ impl CrossDomainBook {
         }
         validate_receipt_binding(record, remote_receipt, ReceiptEvent::Prepared)?;
         if remote_receipt.finalised_at > record.prepare.arm_deadline
-            || remote_receipt.finalised_at > now
+            || !crate::signed_time_has_arrived(remote_receipt.finalised_at, now)
         {
             return Err(CrossDomainError::ReceiptOutsideWindow);
         }
@@ -656,7 +658,7 @@ impl CrossDomainBook {
             return Err(CrossDomainError::InvalidTransition);
         }
         validate_receipt_binding(record, remote_receipt, ReceiptEvent::Claimed)?;
-        if remote_receipt.finalised_at > now {
+        if !crate::signed_time_has_arrived(remote_receipt.finalised_at, now) {
             return Err(CrossDomainError::ReceiptOutsideWindow);
         }
         remote_receipt.verify(remote_committee, now)?;

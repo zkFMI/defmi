@@ -196,7 +196,7 @@ impl Checkpoint {
         // Creation requires a current authorization; archive verification later
         // uses independently pinned historical keys at the recorded issue time.
         let summary = statement.validate()?;
-        if statement.issued_at > now
+        if !defmi::signed_time_has_arrived(statement.issued_at, now)
             || now.saturating_sub(statement.issued_at) > 300
             || authority.domain() != summary.chain_id.to_string()
             || !authority.at(statement.issued_at).verify(
@@ -304,7 +304,7 @@ pub fn restore(
     let summary = checkpoint.statement.validate()?;
     if now < policy.not_before
         || now > policy.expires_at
-        || checkpoint.statement.issued_at > now
+        || !defmi::signed_time_has_arrived(checkpoint.statement.issued_at, now)
         || checkpoint.statement.digest()? != policy.expected_checkpoint
         || !summary.matches_chain(
             policy.network_id,

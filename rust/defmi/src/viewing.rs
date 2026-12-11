@@ -394,7 +394,7 @@ pub fn check_grant(
     {
         return Err("the key does not open the address it names");
     }
-    if now < grant.issued_at {
+    if !crate::signed_time_has_arrived(grant.issued_at, now) {
         return Err("the grant has not begun");
     }
     if now >= grant.expires_at {

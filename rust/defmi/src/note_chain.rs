@@ -406,7 +406,7 @@ impl NoteIssuance {
         if self.issuer_id != issuer.issuer_id
             || !issuer.permits(self.output.asset_id, now)
             || !issuer.permits(self.output.asset_id, self.issued_at)
-            || self.issued_at > now
+            || !crate::signed_time_has_arrived(self.issued_at, now)
             || now.saturating_sub(self.issued_at) > 300
         {
             return Err("CSD issuer, asset or issuance time is not authorized".into());

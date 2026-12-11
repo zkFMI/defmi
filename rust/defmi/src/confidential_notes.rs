@@ -416,7 +416,7 @@ impl ConfidentialIssuance {
         // single-asset issuer cannot offer asset anonymity at public issuance.
         if self.identity.registry.assets != issuer.permitted_asset_ids
             || self.issuance.issuer_id != issuer.issuer_id
-            || self.issuance.issued_at > now
+            || !crate::signed_time_has_arrived(self.issuance.issued_at, now)
             || now.saturating_sub(self.issuance.issued_at) > 300
             || issuer.valid_from > self.issuance.issued_at
             || now > issuer.valid_until
