@@ -521,12 +521,30 @@ pub fn note_issuance_body(commitment: &RistrettoPoint, nonce: &[u8]) -> Vec<u8> 
     hasher.finalize().to_vec()
 }
 
+/// Most output notes one spend may create. A spend's outputs share one
+/// aggregated range proof, so this is also the number of parties the proof
+/// generators are built for, and every count up to it has to be a size that
+/// proof can aggregate: one and two are. Three is not, and four needs more
+/// generators, so raising this takes a padding rule that the builder and the
+/// verifier apply alike.
+pub const MAX_NOTE_SPEND_OUTPUTS: usize = 2;
+
+/// Whether one spend may create this many notes. The builder, the proof
+/// verifier and the consensus rule for a spend's public dimensions all ask
+/// here, so none of them admits a count the others cannot follow.
+pub fn note_spend_output_count_is_provable(outputs: usize) -> bool {
+    (1..=MAX_NOTE_SPEND_OUTPUTS).contains(&outputs)
+}
+
+const UNPROVABLE_OUTPUT_COUNT: &str =
+    "a spend creates at least one note and no more than its range proof covers";
+
 impl NoteLedger {
     pub fn new(key: Pedersen, bits: usize) -> Self {
         let mut rolling = sha2::Sha256::new();
         rolling.update(b"QOMM:DEFMI:NOTES:v1");
         NoteLedger {
-            gens: BulletproofGens::new(bits, 2),
+            gens: BulletproofGens::new(bits, MAX_NOTE_SPEND_OUTPUTS),
             key,
             bits,
             notes: Vec::new(),
@@ -950,6 +968,9 @@ impl NoteLedger {
         if !eligibility[position] {
             return Err("the selected note does not satisfy the spend constraint");
         }
+        if !note_spend_output_count_is_provable(outputs.len()) {
+            return Err(UNPROVABLE_OUTPUT_COUNT);
+        }
         let total = outputs
             .iter()
             .try_fold(0u64, |sum, (_, v)| sum.checked_add(*v))
@@ -1070,6 +1091,9 @@ impl NoteLedger {
         let ctx = Self::tagged_context(context, &proof.tag);
         if proof.outputs.len() != proof.output_notes.len() {
             return Err("output note binding count mismatch");
+        }
+        if !note_spend_output_count_is_provable(proof.outputs.len()) {
+            return Err(UNPROVABLE_OUTPUT_COUNT);
         }
         if ring.len() != eligibility.len() || ring.iter().any(|i| *i >= self.notes.len()) {
             return Err("the ring names an absent note");

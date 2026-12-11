@@ -453,11 +453,11 @@ impl NoteIssuance {
 /// Smallest and largest public ring a native note spend may name.
 pub const MIN_NOTE_RING: usize = 2;
 pub const MAX_NOTE_RING: usize = 64;
-/// Most output notes a single native note spend may create.
-pub const MAX_NOTE_SPEND_OUTPUTS: usize = 4;
+pub use crate::notes::{note_spend_output_count_is_provable, MAX_NOTE_SPEND_OUTPUTS};
 
 /// The one rule for the public dimensions of a native note spend: a ring of
-/// 2, 4, …, 64 distinct canonical note identifiers and one to four outputs.
+/// 2, 4, …, 64 distinct canonical note identifiers and one or two outputs,
+/// the counts the spend's range proof can cover.
 /// The membership proof pads a ring to the next power of two and so verifies
 /// for sizes this rule refuses; the rule is therefore applied by name, both
 /// where consensus reads a spend and where a builder hands one out, so that a
@@ -466,7 +466,7 @@ pub fn note_spend_dimensions_are_canonical(ring: &[[u8; 32]], outputs: usize) ->
     (MIN_NOTE_RING..=MAX_NOTE_RING).contains(&ring.len())
         && ring.len().is_power_of_two()
         && ring.iter().collect::<BTreeSet<_>>().len() == ring.len()
-        && (1..=MAX_NOTE_SPEND_OUTPUTS).contains(&outputs)
+        && note_spend_output_count_is_provable(outputs)
 }
 
 pub fn note_ring_root(asset_id: [u8; 32], ring: &[[u8; 32]]) -> Result<[u8; 32], String> {

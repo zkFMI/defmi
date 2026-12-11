@@ -302,6 +302,75 @@ fn outputs_must_sum_to_the_note() {
     );
 }
 
+/// Every output count the published rule admits has to be one an honest
+/// wallet can prove and a verifier accepts. Every other count is refused by
+/// name before a proof is attempted, by the builder and by the verifier, so
+/// consensus never admits a spend for which no proof exists.
+#[test]
+fn a_spend_is_provable_for_exactly_the_output_counts_the_rule_admits() {
+    const REFUSAL: &str =
+        "a spend creates at least one note and no more than its range proof covers";
+    let mut rng = OsRng;
+    let p = pool(&mut rng);
+    let found = p.ledger.scan(&p.alice, &p.asset_key);
+    let (index, opening) = found[0];
+    let ring = ring_for(p.ledger.notes.len(), index, RING, 5).unwrap();
+    // `count` positive amounts that sum to the note.
+    let split = |count: usize| {
+        let mut outputs = vec![(p.bob.address, 1_u64); count];
+        if let Some(last) = outputs.last_mut() {
+            last.1 = opening.value - (count as u64 - 1);
+        }
+        outputs
+    };
+
+    let mut proven = Vec::new();
+    let mut widest = None;
+    for count in 0..=MAX_NOTE_SPEND_OUTPUTS + 3 {
+        let (tag, gamma) = p.registry.blind(3, false, &mut rng).unwrap();
+        let built = p.ledger.build_spend(
+            &ring,
+            index,
+            &opening,
+            &tag.point,
+            &gamma,
+            &split(count),
+            b"ctx",
+            &mut rng,
+        );
+        assert_eq!(
+            built.is_ok(),
+            note_spend_output_count_is_provable(count),
+            "builder at {count} outputs: {:?}",
+            built.as_ref().err()
+        );
+        match built {
+            Ok(spend) => {
+                assert_eq!(spend.proof.outputs.len(), count);
+                assert_eq!(
+                    p.ledger.check_spend(&ring, &spend.proof, b"ctx", &mut rng),
+                    Ok(())
+                );
+                proven.push(count);
+                widest = Some(spend.proof);
+            }
+            Err(reason) => assert_eq!(reason, REFUSAL),
+        }
+    }
+    // Written out, not derived: the counts a spend may have.
+    assert_eq!(proven, vec![1, 2]);
+
+    // A proof carrying one output more than the rule admits is refused on its
+    // count, whatever its range proof would have said.
+    let mut over = widest.unwrap();
+    over.outputs.push(over.outputs[0]);
+    over.output_notes.push(over.output_notes[0]);
+    assert_eq!(
+        p.ledger.check_spend(&ring, &over, b"ctx", &mut rng),
+        Err(REFUSAL)
+    );
+}
+
 #[test]
 fn the_spend_looks_the_same_wherever_the_real_note_sits() {
     let mut rng = OsRng;

@@ -376,13 +376,13 @@ fn note_consolidation_preserves_the_exact_commitment_sum() {
 }
 
 /// The dimensions consensus accepts are written out here rather than derived
-/// from the rule under test: six ring sizes and four output counts, nothing
+/// from the rule under test: six ring sizes and two output counts, nothing
 /// else. Both the named rule and the spend validation that calls it must
 /// agree with this table on every size up to and beyond the bound.
 #[test]
 fn note_spend_dimensions_accept_exactly_the_published_table() {
     const RINGS: [usize; 6] = [2, 4, 8, 16, 32, 64];
-    const OUTPUTS: [usize; 4] = [1, 2, 3, 4];
+    const OUTPUTS: [usize; 2] = [1, 2];
     let asset = id("note-dimension-asset");
     let ring_of = |size: usize| {
         (0..size)
