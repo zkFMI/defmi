@@ -36,18 +36,18 @@ rand = "0.8"
 regex = "1.13.1"
 openssl = { version = "=0.10.81", features = ["vendored"] }
 libc = "0.2"
-zkfmi-zk = { git = "https://github.com/zkFMI/zkpi.git", rev = "df6f22efe0e7a9c1a27003b35ba922de5452e71b" }
-zkpi = { git = "https://github.com/zkFMI/zkpi.git", rev = "df6f22efe0e7a9c1a27003b35ba922de5452e71b" }
-zkpi-proofs = { git = "https://github.com/zkFMI/zkpi.git", rev = "df6f22efe0e7a9c1a27003b35ba922de5452e71b" }
+zkfmi-zk = { git = "https://github.com/zkFMI/zkpi.git", rev = "2bc6d716403995adf623c19b1fab11b103760e6c" }
+zkpi = { git = "https://github.com/zkFMI/zkpi.git", rev = "2bc6d716403995adf623c19b1fab11b103760e6c" }
+zkpi-proofs = { git = "https://github.com/zkFMI/zkpi.git", rev = "2bc6d716403995adf623c19b1fab11b103760e6c" }
 defmi = { path = "defmi" }
 zkfmi-voleith = { git = "https://github.com/zkFMI/zkfmi-crypto.git", rev = "a7b96a43909fdf548fa935ea8f9cbee942b1a958" }
-qomm-dsl = { git = "https://github.com/zkFMI/zkpi.git", rev = "df6f22efe0e7a9c1a27003b35ba922de5452e71b" }
-qomm-sim = { git = "https://github.com/zkFMI/zkpi.git", rev = "df6f22efe0e7a9c1a27003b35ba922de5452e71b" }
-zkfmi-measure = { git = "https://github.com/zkFMI/zkpi.git", rev = "df6f22efe0e7a9c1a27003b35ba922de5452e71b" }
-qomm-mpc = { git = "https://github.com/zkFMI/zkpi.git", rev = "df6f22efe0e7a9c1a27003b35ba922de5452e71b" }
-zkpi-committee = { git = "https://github.com/zkFMI/zkpi.git", rev = "df6f22efe0e7a9c1a27003b35ba922de5452e71b" }
+qomm-dsl = { git = "https://github.com/zkFMI/zkpi.git", rev = "2bc6d716403995adf623c19b1fab11b103760e6c" }
+qomm-sim = { git = "https://github.com/zkFMI/zkpi.git", rev = "2bc6d716403995adf623c19b1fab11b103760e6c" }
+zkfmi-measure = { git = "https://github.com/zkFMI/zkpi.git", rev = "2bc6d716403995adf623c19b1fab11b103760e6c" }
+qomm-mpc = { git = "https://github.com/zkFMI/zkpi.git", rev = "2bc6d716403995adf623c19b1fab11b103760e6c" }
+zkpi-committee = { git = "https://github.com/zkFMI/zkpi.git", rev = "2bc6d716403995adf623c19b1fab11b103760e6c" }
 zkpi-defmi-sdk = { path = "zkpi-defmi-sdk" }
-qomm-audit = { git = "https://github.com/zkFMI/zkpi.git", rev = "df6f22efe0e7a9c1a27003b35ba922de5452e71b" }
+qomm-audit = { git = "https://github.com/zkFMI/zkpi.git", rev = "2bc6d716403995adf623c19b1fab11b103760e6c" }
 
 [patch."https://github.com/zkFMI/defmi.git"]
 defmi = { path = "defmi" }
