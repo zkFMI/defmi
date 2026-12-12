@@ -1,6 +1,7 @@
 //! Proofs that a note transition is valid, resting on hash functions alone.
 //!
-//! Two operations have a proved relation here.
+//! Three operations have a relation here that one holder proves alone; what a venue's nodes
+//! prove together is in [`super::venue`], and [`verify`] checks either kind.
 //!
 //! **Issue.** The public terms name an asset and an amount. The proof shows that every
 //! output commitment opens to a note of that asset and that the output values add up to
@@ -13,6 +14,10 @@
 //! output commitment opens to a note of the same hidden asset, and that the values spent
 //! and created are equal as integers, with no wrap-around.
 //!
+//! **Reserve.** A transfer whose first created commitment is not listed as a note but held
+//! by the ledger as a reservation for a venue, under the asset the reservation names. The
+//! proof is the transfer's, with that asset made public.
+//!
 //! The hashes inside the proof are the wallet's own: both sides build their preimages from
 //! [`identity_prefix`] and the `OPENING_*` ranges.
 //!
@@ -24,13 +29,16 @@
 //!   place of a payment, an output that is their own or that nobody can open. A payee has
 //!   been paid only by a note that [`super::PqcNote::open`] opens with their own two keys.
 //! - The wallet's rule that salts and secrets are nonzero.
-//! - Every operation other than these two.
+//! - That a reservation's venue was given the opening of what was reserved. A venue that
+//!   was not cannot fill it, and it comes back to its owner when it is released.
+//! - A claim: no operation of this ledger needs one.
 
+use super::venue::{self, VenueRelation};
 use super::{
     delivery_context, identity, identity_prefix, policy_encoding, Digest512, NoteOpening,
-    Operation, SpendingKey, TransitionStatement, NULLIFIER_DOMAIN, OPENING_ASSET, OPENING_DOMAIN,
-    OPENING_NULLIFIER_SECRET, OPENING_OWNER, OPENING_SALT, OPENING_VALUE, SPENDING_KEY_DOMAIN,
-    VERSION,
+    Operation, Reservation, ReservationHead, SpendingKey, TransitionStatement, NULLIFIER_DOMAIN,
+    OPENING_ASSET, OPENING_DOMAIN, OPENING_NULLIFIER_SECRET, OPENING_OWNER, OPENING_SALT,
+    OPENING_VALUE, SPENDING_KEY_DOMAIN, VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
@@ -40,7 +48,9 @@ use zkfmi_voleith::gadgets::{arith, select, sha512};
 use zkfmi_voleith::{Circuit, Core, Level, Relation, Shape};
 
 #[cfg(test)]
-mod tests;
+mod reserve_tests;
+#[cfg(test)]
+pub(super) mod tests;
 
 /// Security level of every note proof: 192 bits, alongside ML-KEM-768 and ML-DSA-65.
 pub const LEVEL: Level = Level::L192;
@@ -117,7 +127,11 @@ impl IssuanceTerms {
 #[derive(Clone, Copy, Debug)]
 pub enum Basis<'a> {
     Issue(&'a IssuanceTerms),
+    /// The listed notes that a transfer or a reservation spends from.
     Transfer(&'a Window),
+    /// The reservations a fill or a release touches, as the ledger holds them and in the
+    /// order the operation names them.
+    Reservations(&'a [Reservation]),
 }
 
 /// A note being spent: its opening, the key that owns it, and where its commitment sits in
@@ -136,11 +150,25 @@ pub struct Recipient {
     pub delivery_key: Vec<u8>,
 }
 
-/// A transition as its author holds it: the public statement and the openings of the notes
-/// it creates, in the order of the statement's outputs.
+/// A transition as its author holds it: the public statement and the openings of what it
+/// creates. They are in the order of the statement's outputs; a reservation has the
+/// opening of what it reserves before them.
 pub struct Draft {
     pub statement: TransitionStatement,
     pub outputs: Vec<NoteOpening>,
+}
+
+/// What a holder sets aside for a venue.
+#[derive(Clone, Copy, Debug)]
+pub struct Escrow {
+    /// The venue: the digest its nodes are known by ([`venue::authority`]).
+    pub venue: Digest512,
+    pub value: u64,
+    /// Who is paid by fills and gets back what is left: the commitment to their spending key.
+    pub owner: Digest512,
+    /// What the holder told the venue to do with it. Nothing here reads it.
+    pub mandate: Digest512,
+    pub expires_at: u64,
 }
 
 /// States an issuance of `terms` as the given amounts to the given recipients.
@@ -203,6 +231,53 @@ pub fn draft_transfer(
     )
 }
 
+/// States the reservation of `escrow.value` out of `inputs`, all of one asset and listed in
+/// `window`; the rest goes into the given amounts to the given recipients. The first
+/// opening of the draft is what is reserved: its holder splits it among the venue's nodes
+/// ([`venue::deal_reservation`]) and keeps it, to derive what comes back.
+#[allow(clippy::too_many_arguments)]
+pub fn draft_reserve(
+    policy: &DeploymentCryptoPolicy,
+    canonical_parent: [u8; 32],
+    operation_id: Digest512,
+    window: &Window,
+    inputs: &[SpentNote<'_>],
+    escrow: &Escrow,
+    change: &[(u64, &Recipient)],
+    rng: &mut impl rand_core::CryptoRngCore,
+) -> Result<Draft, String> {
+    let asset_id = inputs
+        .first()
+        .ok_or("a PQC note reservation spends at least one note")?
+        .opening
+        .asset_id();
+    let nullifiers = inputs
+        .iter()
+        .map(|input| input.opening.nullifier(policy, input.spending_key))
+        .collect::<Result<_, _>>()?;
+    let reserved = NoteOpening::generate(asset_id, escrow.value, escrow.owner, rng)?;
+    let head = ReservationHead {
+        reservation_id: operation_id,
+        authority_digest: escrow.venue,
+        asset_id,
+        remaining_commitment: reserved.commitment(policy)?,
+        sequence: 0,
+        previous_receipt: escrow.mandate,
+        expires_at: escrow.expires_at,
+    };
+    let context = (canonical_parent, operation_id, window.root(policy)?);
+    let operation = Operation::Reserve {
+        mandate: escrow.mandate,
+    };
+    let mut draft = draft(
+        policy, context, operation, nullifiers, asset_id, change, rng,
+    )?;
+    draft.statement.reservation_heads.push(head);
+    draft.statement.validate_syntax()?;
+    draft.outputs.insert(0, reserved);
+    Ok(draft)
+}
+
 fn draft(
     policy: &DeploymentCryptoPolicy,
     (canonical_parent, operation_id, membership_root): ([u8; 32], Digest512, Digest512),
@@ -240,7 +315,8 @@ fn draft(
 }
 
 /// Proves the transition. `inputs` are in the order of the statement's nullifiers and
-/// `outputs` in the order of its output notes; an issuance has no inputs.
+/// `outputs` in the order of its output notes, after the opening of what a reservation
+/// reserves; an issuance has no inputs.
 pub fn prove(
     statement: &TransitionStatement,
     basis: Basis<'_>,
@@ -277,15 +353,15 @@ fn prove_by<'w>(
     outputs: &'w [&'w NoteOpening],
 ) -> Result<Vec<u8>, String> {
     let relation = NoteRelation::new(statement, basis)?;
-    if inputs.len() != statement.nullifiers.len() || outputs.len() != statement.outputs.len() {
+    if inputs.len() != statement.nullifiers.len() || outputs.len() != relation.outputs.len() {
         return Err("PQC note witness does not match the statement's inputs and outputs".into());
     }
     let offsets = match basis {
-        Basis::Issue(_) => Vec::new(),
         Basis::Transfer(window) => inputs
             .iter()
             .map(|input| window.offset(input.position))
             .collect::<Result<_, _>>()?,
+        Basis::Issue(_) | Basis::Reservations(_) => Vec::new(),
     };
     let witness = Witness {
         inputs,
@@ -295,34 +371,89 @@ fn prove_by<'w>(
     prover(LEVEL, &relation, &witness).map_err(refusal)
 }
 
+/// What a statement is shown by.
+enum Shown<'w> {
+    /// A proof by one holder who knows the whole witness.
+    Holder(NoteRelation<'w>),
+    /// A proof that the nodes of a venue make together.
+    Venue(Box<VenueRelation>),
+    /// No proof: a release of a reservation past its time, which the ledger's clock decides.
+    Nothing,
+}
+
+impl Shown<'_> {
+    fn of(statement: &TransitionStatement, basis: Basis<'_>) -> Result<Self, String> {
+        match statement.operation {
+            Operation::Fill { .. } | Operation::Release { .. } => {
+                let relation = VenueRelation::new(statement, basis)?;
+                Ok(relation.map_or(Shown::Nothing, |relation| Shown::Venue(Box::new(relation))))
+            }
+            _ => NoteRelation::new(statement, basis).map(Shown::Holder),
+        }
+    }
+}
+
 /// Accepts the transition only if `proof` shows the relation for exactly this statement.
 pub fn verify(
     statement: &TransitionStatement,
     basis: Basis<'_>,
     proof: &[u8],
 ) -> Result<(), String> {
-    let relation = NoteRelation::new(statement, basis)?;
-    zkfmi_voleith::verify(LEVEL, &relation, proof).map_err(refusal)
+    let provers = venue::ACCESS.provers();
+    match Shown::of(statement, basis)? {
+        Shown::Holder(relation) => zkfmi_voleith::verify(LEVEL, &relation, proof),
+        Shown::Venue(relation) => zkfmi_voleith::verify_joint(LEVEL, provers, &*relation, proof),
+        Shown::Nothing if proof.is_empty() => Ok(()),
+        Shown::Nothing => Err(zkfmi_voleith::Error::Malformed {
+            expected: 0,
+            actual: proof.len(),
+        }),
+    }
+    .map_err(refusal)
 }
 
-/// Refuses a statement that has no proved relation against this basis, without building
-/// a circuit. [`verify`] refuses every proof of a statement that this refuses.
+/// Refuses a statement that has no relation against this basis, without building a
+/// circuit. [`verify`] refuses every proof of a statement that this refuses.
 pub fn require_provable(statement: &TransitionStatement, basis: Basis<'_>) -> Result<(), String> {
-    NoteRelation::new(statement, basis).map(drop)
+    Shown::of(statement, basis).map(drop)
 }
 
 /// Size of the circuit a transition of this form is proved with.
 pub fn shape(statement: &TransitionStatement, basis: Basis<'_>) -> Result<Shape, String> {
-    zkfmi_voleith::shape(&NoteRelation::new(statement, basis)?).map_err(refusal)
+    match Shown::of(statement, basis)? {
+        Shown::Holder(relation) => zkfmi_voleith::shape(&relation),
+        Shown::Venue(relation) => zkfmi_voleith::shape(&*relation),
+        Shown::Nothing => Ok(Shape::default()),
+    }
+    .map_err(refusal)
 }
 
 /// Exact length of a valid proof of this transition.
 pub fn proof_len(statement: &TransitionStatement, basis: Basis<'_>) -> Result<usize, String> {
-    zkfmi_voleith::proof_len(LEVEL, &NoteRelation::new(statement, basis)?).map_err(refusal)
+    let provers = venue::ACCESS.provers();
+    match Shown::of(statement, basis)? {
+        Shown::Holder(relation) => zkfmi_voleith::proof_len(LEVEL, &relation),
+        Shown::Venue(relation) => zkfmi_voleith::joint_proof_len(LEVEL, provers, &*relation),
+        Shown::Nothing => Ok(0),
+    }
+    .map_err(refusal)
 }
 
-fn refusal(error: zkfmi_voleith::Error) -> String {
+pub(super) fn refusal(error: zkfmi_voleith::Error) -> String {
     format!("PQC note proof: {error}")
+}
+
+/// [`identity`] over wires: the same prefix bytes, then the body.
+pub(super) fn identity_wires<C: Core>(
+    circuit: &mut Circuit<C>,
+    policy: &[u8],
+    domain: &[u8],
+    body: &[&[Byte<C::Wire>]],
+) -> Vec<Byte<C::Wire>> {
+    let body = body.concat();
+    let mut message = bytes::constant(&identity_prefix(domain, policy, body.len()));
+    message.extend(body);
+    sha512::sha512(circuit, &message)
 }
 
 enum Source {
@@ -346,6 +477,9 @@ struct NoteRelation<'w> {
     statement: Vec<u8>,
     policy: Vec<u8>,
     source: Source,
+    /// The asset of a reservation, which its head publishes.
+    reserved_asset: Option<[u8; 32]>,
+    /// The commitments created: for a reservation what it reserves, then the output notes.
     outputs: Vec<Digest512>,
     witness: PhantomData<&'w ()>,
 }
@@ -360,12 +494,32 @@ struct Witness<'w> {
 impl NoteRelation<'_> {
     fn new(statement: &TransitionStatement, basis: Basis<'_>) -> Result<Self, String> {
         let digest = statement.digest()?;
-        if statement.outputs.is_empty() || !statement.reservation_heads.is_empty() {
-            return Err(
-                "a proved PQC note transition creates notes and touches no reservation".into(),
-            );
+        if statement
+            .outputs
+            .iter()
+            .any(|note| note.encrypted_opening.is_none())
+        {
+            return Err("a PQC note that a holder creates carries its encrypted opening".into());
         }
-        let (kind, source) = match (&statement.operation, basis) {
+        let spent = |window: &Window| -> Result<Source, String> {
+            let count = window.commitments.len();
+            if statement.nullifiers.is_empty()
+                || count == 0
+                || statement.membership_root != window.root(&statement.policy)?
+            {
+                return Err("PQC transfer statement differs from its membership window".into());
+            }
+            Ok(Source::Spent {
+                table: window
+                    .commitments
+                    .iter()
+                    .flat_map(|commitment| *commitment.as_bytes())
+                    .collect(),
+                position_bits: (usize::BITS - (count - 1).leading_zeros()) as usize,
+                nullifiers: statement.nullifiers.clone(),
+            })
+        };
+        let (kind, source, reserved) = match (&statement.operation, basis) {
             (Operation::Issue { issuance_authority }, Basis::Issue(terms)) => {
                 if *issuance_authority != terms.authority(&statement.policy)?
                     || !statement.nullifiers.is_empty()
@@ -373,37 +527,38 @@ impl NoteRelation<'_> {
                 {
                     return Err("PQC issuance statement differs from its terms".into());
                 }
-                (
-                    0u8,
-                    Source::Issued {
-                        asset_id: terms.asset_id,
-                        amount: terms.amount,
-                    },
-                )
+                let source = Source::Issued {
+                    asset_id: terms.asset_id,
+                    amount: terms.amount,
+                };
+                (0u8, source, None)
             }
-            (Operation::Transfer, Basis::Transfer(window)) => {
-                let count = window.commitments.len();
-                if statement.nullifiers.is_empty()
-                    || count == 0
-                    || statement.membership_root != window.root(&statement.policy)?
+            (Operation::Transfer, Basis::Transfer(window)) => (1u8, spent(window)?, None),
+            (Operation::Reserve { mandate }, Basis::Transfer(window)) => {
+                let [head] = &statement.reservation_heads[..] else {
+                    return Err("a PQC reservation states the one head it creates".into());
+                };
+                if head.sequence != 0
+                    || head.reservation_id != statement.operation_id
+                    || head.previous_receipt != *mandate
                 {
-                    return Err("PQC transfer statement differs from its membership window".into());
+                    return Err(
+                        "a new PQC reservation is named by its operation, follows its \
+                                mandate and starts at sequence zero"
+                            .into(),
+                    );
                 }
-                (
-                    1u8,
-                    Source::Spent {
-                        table: window
-                            .commitments
-                            .iter()
-                            .flat_map(|commitment| *commitment.as_bytes())
-                            .collect(),
-                        position_bits: (usize::BITS - (count - 1).leading_zeros()) as usize,
-                        nullifiers: statement.nullifiers.clone(),
-                    },
-                )
+                (2u8, spent(window)?, Some(head))
             }
             _ => return Err("this PQC note operation has no proved relation".into()),
         };
+        if reserved.is_none()
+            && (statement.outputs.is_empty() || !statement.reservation_heads.is_empty())
+        {
+            return Err(
+                "a proved PQC note transition creates notes and touches no reservation".into(),
+            );
+        }
         let mut bound = RELATION_LABEL.to_vec();
         bound.push(kind);
         bound.extend(digest.as_bytes());
@@ -411,26 +566,23 @@ impl NoteRelation<'_> {
             statement: bound,
             policy: policy_encoding(&statement.policy)?,
             source,
-            outputs: statement
-                .outputs
-                .iter()
-                .map(|note| note.commitment)
+            reserved_asset: reserved.map(|head| head.asset_id),
+            outputs: reserved
+                .map(|head| head.remaining_commitment)
+                .into_iter()
+                .chain(statement.outputs.iter().map(|note| note.commitment))
                 .collect(),
             witness: PhantomData,
         })
     }
 
-    /// [`identity`] over wires: the same prefix bytes, then the body.
     fn identity<C: Core>(
         &self,
         circuit: &mut Circuit<C>,
         domain: &[u8],
         body: &[&[Byte<C::Wire>]],
     ) -> Vec<Byte<C::Wire>> {
-        let body = body.concat();
-        let mut message = bytes::constant(&identity_prefix(domain, &self.policy, body.len()));
-        message.extend(body);
-        sha512::sha512(circuit, &message)
+        identity_wires(circuit, &self.policy, domain, body)
     }
 }
 
@@ -495,6 +647,9 @@ impl<'w> Relation for NoteRelation<'w> {
                 asset
             }
         };
+        if let Some(public) = &self.reserved_asset {
+            bytes::assert_equal(circuit, &asset, &bytes::constant(public));
+        }
 
         let mut created = Vec::new();
         for (index, public) in self.outputs.iter().enumerate() {

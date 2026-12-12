@@ -23,7 +23,7 @@ wasm-measurement = ["clear_on_drop"]
 # it: it is the durable store the client talks to, it binds SQLite through FFI
 # and reads Unix paths, and `std::os::unix` does not exist on wasm32 either. On
 # by default, because every host build wants both.
-default = ["avalanche"]
+default = ["avalanche", "pqc-notes-research"]
 avalanche = ["dep:openssl", "dep:dekyx-core", "zkfmi-crypto/tls"]
 public-audit = ["dep:qomm-batch-audit"]
 # Separate fresh-network note family. Enabling its wire types is not proof

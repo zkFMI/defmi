@@ -124,7 +124,7 @@ fn scenario(h: &mut Harness) -> Result<(), String> {
     )?;
     let mut damaged_proof = honest_proof.clone();
     damaged_proof[honest_proof.len() / 2] ^= 1;
-    let damaged = TransitionRequest::new(honest.statement.clone(), honest.basis, &damaged_proof);
+    let damaged = TransitionRequest::new(honest.statement.clone(), honest.basis.clone(), &damaged_proof);
     let refused_begin = h.begin_and_upload("a damaged proof", &damaged, &damaged_proof)?;
     //  - Alice's 36 turned into 37 for Bob. The prover refuses that statement. The proof
     //    its algorithm computes when the refusal is skipped is uploaded in full.

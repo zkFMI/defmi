@@ -1212,7 +1212,7 @@ pub(crate) fn execute(
         }
         #[cfg(feature = "research-pqc-notes")]
         method if crate::research_pqc_notes::METHODS.contains(&method) => {
-            crate::research_pqc_notes::execute(method, state, params, authorizer)
+            crate::research_pqc_notes::execute(method, state, params, authorizer, timestamp)
         }
         method => Err(format!(
             "{method} has no Rust consensus executor in this build"
@@ -1239,6 +1239,15 @@ fn require_supported_deployment_crypto_path(state: &State, method: &str) -> Resu
         "defmivm.issueResearchCoCodeProofChunk",
         #[cfg(feature = "research-cocode")]
         "defmivm.issueResearchCoCodeCommit",
+        "defmivm.issueApplication",
+        #[cfg(feature = "research-pqc-notes")]
+        "defmivm.issuePqcNoteBegin",
+        #[cfg(feature = "research-pqc-notes")]
+        "defmivm.issuePqcNoteProofChunk",
+        #[cfg(feature = "research-pqc-notes")]
+        "defmivm.issuePqcNoteCommit",
+        #[cfg(feature = "research-pqc-notes")]
+        "defmivm.issuePqcNoteAbort",
         #[cfg(feature = "research-pqc-notes")]
         "defmivm.issueResearchPqcNoteBegin",
         #[cfg(feature = "research-pqc-notes")]

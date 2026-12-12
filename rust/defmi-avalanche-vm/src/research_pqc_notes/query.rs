@@ -9,7 +9,12 @@ use super::{field, ListedNote, ResearchPqcNotesState};
 
 /// Notes or nullifiers one query answers, so that a reply stays under a megabyte.
 const MAX_QUERY_NOTES: usize = 128;
-pub const QUERY_METHODS: [&str; 4] = [
+pub const QUERY_METHODS: [&str; 9] = [
+    "defmivm.pqcNoteLedger",
+    "defmivm.listPqcNotes",
+    "defmivm.pqcNullifiers",
+    "defmivm.pqcNoteReceipt",
+    "defmivm.pqcReservation",
     "defmivm.researchPqcNoteLedger",
     "defmivm.listResearchPqcNotes",
     "defmivm.researchPqcNullifiers",
@@ -20,10 +25,11 @@ impl ResearchPqcNotesState {
     /// Answers the read-only queries of this ledger from an accepted state.
     pub fn query(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
-            "defmivm.researchPqcNoteLedger" => Ok(json!({
+            "defmivm.pqcNoteLedger" | "defmivm.researchPqcNoteLedger" => Ok(json!({
                 "sequence": self.sequence,
                 "noteCount": self.note_count(),
                 "nullifierCount": self.nullifiers.len(),
+                "reservationCount": self.reservation_count(),
                 "supply": self.supply,
                 "pending": self.pending.iter().map(|(operation_id, pending)| json!({
                     "operationId": operation_id,
@@ -32,7 +38,7 @@ impl ResearchPqcNotesState {
                 })).collect::<Vec<_>>(),
                 "receiptCount": self.receipts.len(),
             })),
-            "defmivm.listResearchPqcNotes" => {
+            "defmivm.listPqcNotes" | "defmivm.listResearchPqcNotes" => {
                 let (start, count): (u64, u32) = (field(params, "start")?, field(params, "count")?);
                 let notes = self
                     .notes(start, count as usize)
@@ -43,6 +49,7 @@ impl ResearchPqcNotesState {
                 let origins: BTreeMap<_, _> = self
                     .receipts
                     .iter()
+                    .filter(|(_, receipt)| receipt.outputs > 0)
                     .map(|(operation_id, receipt)| (receipt.first_output, operation_id))
                     .collect();
                 let listed = notes.into_iter().zip(start..).map(|(note, position)| {
@@ -62,7 +69,7 @@ impl ResearchPqcNotesState {
                     "notes": listed.collect::<Vec<_>>(),
                 }))
             }
-            "defmivm.researchPqcNullifiers" => {
+            "defmivm.pqcNullifiers" | "defmivm.researchPqcNullifiers" => {
                 let nullifiers: Vec<Digest512> = field(params, "nullifiers")?;
                 if nullifiers.len() > MAX_QUERY_NOTES {
                     return Err(format!("at most {MAX_QUERY_NOTES} nullifiers per query"));
@@ -71,9 +78,13 @@ impl ResearchPqcNotesState {
                     "spent": nullifiers.iter().map(|n| self.is_spent(n)).collect::<Vec<_>>(),
                 }))
             }
-            "defmivm.researchPqcNoteReceipt" => {
+            "defmivm.pqcNoteReceipt" | "defmivm.researchPqcNoteReceipt" => {
                 let operation_id: Digest512 = field(params, "operationId")?;
                 Ok(json!({ "receipt": self.receipt(&operation_id) }))
+            }
+            "defmivm.pqcReservation" => {
+                let reservation_id: Digest512 = field(params, "reservationId")?;
+                Ok(json!({ "reservation": self.reservation(&reservation_id) }))
             }
             _ => Err(format!("{method} is not a PQC note query")),
         }

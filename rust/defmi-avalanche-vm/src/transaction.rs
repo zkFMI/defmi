@@ -99,6 +99,14 @@ pub const ISSUE_METHODS: &[&str] = &[
     #[cfg(feature = "research-cocode")]
     "defmivm.issueResearchCoCodeCommit",
     #[cfg(feature = "research-pqc-notes")]
+    "defmivm.issuePqcNoteBegin",
+    #[cfg(feature = "research-pqc-notes")]
+    "defmivm.issuePqcNoteProofChunk",
+    #[cfg(feature = "research-pqc-notes")]
+    "defmivm.issuePqcNoteCommit",
+    #[cfg(feature = "research-pqc-notes")]
+    "defmivm.issuePqcNoteAbort",
+    #[cfg(feature = "research-pqc-notes")]
     "defmivm.issueResearchPqcNoteBegin",
     #[cfg(feature = "research-pqc-notes")]
     "defmivm.issueResearchPqcNoteProofChunk",

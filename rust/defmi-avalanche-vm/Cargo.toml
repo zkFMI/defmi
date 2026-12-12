@@ -7,7 +7,7 @@ publish = false
 description = "Non-EVM Avalanche custom VM for QOMM and DeFMI"
 
 [features]
-default = []
+default = ["research-pqc-notes"]
 research-cocode = ["dep:zkfmi-cosnark-trial"]
 # Post-quantum notes with hash-only proofs, for a fresh PQC-on network.
 research-pqc-notes = ["defmi/pqc-notes-research"]
@@ -15,7 +15,7 @@ research-pqc-notes = ["defmi/pqc-notes-research"]
 [dependencies]
 zkpi-defmi-sdk = { path = "../zkpi-defmi-sdk" }
 zkfmi-crypto.workspace = true
-zkfmi-cosnark-trial = { git = "https://github.com/zkFMI/zkfmi-crypto.git", rev = "9f95ffc0bb3206517ffadb70223f2ebbcad5e908", default-features = false, optional = true }
+zkfmi-cosnark-trial = { git = "https://github.com/zkFMI/zkfmi-crypto.git", rev = "a7b96a43909fdf548fa935ea8f9cbee942b1a958", default-features = false, optional = true }
 avalanche-rpcchainvm-qomm = { path = "../vendor/avalanche-rs-qomm/crates/avalanche-rpcchainvm" }
 defmi.workspace = true
 zkpi-committee.workspace = true

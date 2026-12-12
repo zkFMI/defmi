@@ -630,7 +630,7 @@ fn a_proof_that_does_not_verify_ends_its_transition_and_spends_the_approval() {
     let (request, proof) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
     let mut damaged = proof.clone();
     damaged[proof.len() / 2] ^= 1;
-    let altered = TransitionRequest::new(request.statement.clone(), request.basis, &damaged);
+    let altered = TransitionRequest::new(request.statement.clone(), request.basis.clone(), &damaged);
     chain.begin_and_upload(&altered, &damaged).unwrap();
     unproved(&altered.statement, Basis::Transfer(&window), &damaged);
     chain.commit_refused(altered.statement.operation_id, &before);
@@ -666,7 +666,7 @@ fn a_proof_that_does_not_verify_ends_its_transition_and_spends_the_approval() {
         prove_transfer_unchecked(&policy(), chain.root(), &listed, &spent, &more, &mut OsRng)
             .unwrap();
     let borrowed =
-        TransitionRequest::new(inflated.statement.clone(), inflated.basis, &honest_proof);
+        TransitionRequest::new(inflated.statement.clone(), inflated.basis.clone(), &honest_proof);
     chain.begin_and_upload(&borrowed, &honest_proof).unwrap();
     unproved(&borrowed.statement, Basis::Transfer(&window), &honest_proof);
     chain.commit_refused(borrowed.statement.operation_id, &before);
@@ -719,7 +719,7 @@ fn a_proof_that_does_not_verify_ends_its_transition_and_spends_the_approval() {
     let (request, proof) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
     let mut longer = proof.clone();
     longer.push(0);
-    let padded = TransitionRequest::new(request.statement.clone(), request.basis, &longer);
+    let padded = TransitionRequest::new(request.statement.clone(), request.basis.clone(), &longer);
     assert_eq!(padded.proof_len, request.proof_len + 1);
     chain.begin_and_upload(&padded, &longer).unwrap();
     refused(
@@ -942,7 +942,7 @@ fn the_root_covers_a_waiting_transition_and_each_chunk_of_its_proof() {
 
     // The same statement announced with two proofs that differ in their last bit: the
     // requests differ in the digest of the proof alone, and the roots differ.
-    let other = TransitionRequest::new(request.statement.clone(), request.basis, &damaged);
+    let other = TransitionRequest::new(request.statement.clone(), request.basis.clone(), &damaged);
     let (mut a, mut b) = (chain.clone(), chain.clone());
     a.submit(Action::begin(request.clone())).unwrap();
     b.submit(Action::begin(other)).unwrap();

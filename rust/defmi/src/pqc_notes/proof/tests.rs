@@ -6,10 +6,10 @@ use zkfmi_crypto::{
     hybrid::kem::HybridKemKey, mode::PqcMode, suite::Version, traits::KemDecapsulator,
 };
 
-const GOLD: [u8; 32] = [0x11; 32];
-const SILVER: [u8; 32] = [0x22; 32];
+pub(in crate::pqc_notes) const GOLD: [u8; 32] = [0x11; 32];
+pub(in crate::pqc_notes) const SILVER: [u8; 32] = [0x22; 32];
 
-fn policy() -> DeploymentCryptoPolicy {
+pub(in crate::pqc_notes) fn policy() -> DeploymentCryptoPolicy {
     DeploymentCryptoPolicy {
         version: Version::V1,
         deployment_id: "pqc-notes-test".into(),
@@ -17,30 +17,30 @@ fn policy() -> DeploymentCryptoPolicy {
     }
 }
 
-struct Party {
-    delivery: HybridKemKey,
-    key: SpendingKey,
+pub(in crate::pqc_notes) struct Party {
+    pub delivery: HybridKemKey,
+    pub key: SpendingKey,
 }
 
 impl Party {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             delivery: HybridKemKey::generate().unwrap(),
             key: SpendingKey::generate(&mut OsRng).unwrap(),
         }
     }
 
-    fn note(&self, asset: [u8; 32], value: u64) -> NoteOpening {
+    pub fn note(&self, asset: [u8; 32], value: u64) -> NoteOpening {
         let owner = self.key.commitment(&policy()).unwrap();
         NoteOpening::generate(asset, value, owner, &mut OsRng).unwrap()
     }
 }
 
-fn operation_id() -> Digest512 {
+pub(in crate::pqc_notes) fn operation_id() -> Digest512 {
     Digest512::from_bytes([9; 64])
 }
 
-fn sealed(outputs: &[&NoteOpening], recipient: &Party) -> Vec<PqcNote> {
+pub(in crate::pqc_notes) fn sealed(outputs: &[&NoteOpening], recipient: &Party) -> Vec<PqcNote> {
     outputs
         .iter()
         .enumerate()
@@ -100,7 +100,7 @@ fn transfer(
     }
 }
 
-fn window(start: u64, notes: &[&NoteOpening]) -> Window {
+pub(in crate::pqc_notes) fn window(start: u64, notes: &[&NoteOpening]) -> Window {
     Window {
         start,
         commitments: notes
@@ -110,7 +110,7 @@ fn window(start: u64, notes: &[&NoteOpening]) -> Window {
     }
 }
 
-fn input<'a>(
+pub(in crate::pqc_notes) fn input<'a>(
     opening: &'a NoteOpening,
     spending_key: &'a SpendingKey,
     position: u64,
@@ -123,7 +123,7 @@ fn input<'a>(
 }
 
 /// The same opening with one bit of one private byte changed.
-fn altered(opening: &NoteOpening, offset: usize) -> NoteOpening {
+pub(in crate::pqc_notes) fn altered(opening: &NoteOpening, offset: usize) -> NoteOpening {
     let mut bytes = Zeroizing::new(*opening.bytes);
     bytes[offset] ^= 1;
     NoteOpening::from_private_bytes(bytes).unwrap()
@@ -131,7 +131,7 @@ fn altered(opening: &NoteOpening, offset: usize) -> NoteOpening {
 
 /// A false statement. The prover refuses to prove it, and what its algorithm computes when
 /// that refusal is skipped is a proof of the right length that the verifier refuses.
-fn assert_unprovable(
+pub(in crate::pqc_notes) fn assert_unprovable(
     statement: &TransitionStatement,
     basis: Basis<'_>,
     inputs: &[SpentNote<'_>],
@@ -654,14 +654,17 @@ fn a_drafted_transition_is_proved_and_read_by_its_recipients() {
 
 /// Whether a statement has a relation, asked both ways: by `proof_len`, which sizes the
 /// circuit, and by `require_provable`, which builds none. The two must agree.
-fn relation(statement: &TransitionStatement, basis: Basis<'_>) -> Result<(), String> {
+pub(in crate::pqc_notes) fn relation(
+    statement: &TransitionStatement,
+    basis: Basis<'_>,
+) -> Result<(), String> {
     let answer = require_provable(statement, basis);
     assert_eq!(answer, proof_len(statement, basis).map(drop));
     answer
 }
 
 #[test]
-fn only_issue_and_transfer_have_a_relation() {
+fn a_claim_has_no_relation() {
     let alice = Party::new();
     let note = alice.note(GOLD, 5);
     let terms = IssuanceTerms {
@@ -691,16 +694,23 @@ fn only_issue_and_transfer_have_a_relation() {
     assert_eq!(NOTE_OPENING_BYTES, OPENING_OWNER.end);
 }
 
+/// One compression of SHA-512 is 57,947 multiplication gates when its state is secret.
+pub(in crate::pqc_notes) const BLOCK: usize = 57_947;
+
+/// SHA-512 blocks that an identity hashes over secret data, if its body has `body` bytes
+/// of which the first `public` are public. A block whose bytes are all public costs
+/// nothing.
+pub(in crate::pqc_notes) fn hashed(domain: &[u8], body: usize, public: usize) -> usize {
+    let encoding = policy_encoding(&policy()).unwrap();
+    let prefix = identity_prefix(domain, &encoding, body).len();
+    (prefix + body + 17).div_ceil(128) - (prefix + public) / 128
+}
+
 /// SHA-512 blocks a transition hashes over secret data, counted from the wallet's own
 /// preimage lengths: a spend hashes its key, its opening and its nullifier; an output
-/// hashes its opening. A block whose bytes are all public costs nothing, and an issuance
-/// publishes its asset, which is the start of every opening.
+/// hashes its opening. An issuance publishes its asset, which is the start of every
+/// opening.
 fn blocks(inputs: usize, outputs: usize) -> usize {
-    let encoding = policy_encoding(&policy()).unwrap();
-    let hashed = |domain: &[u8], body: usize, public: usize| {
-        let prefix = identity_prefix(domain, &encoding, body).len();
-        (prefix + body + 17).div_ceil(128) - (prefix + public) / 128
-    };
     let public_asset = if inputs == 0 { OPENING_ASSET.len() } else { 0 };
     let opening = hashed(OPENING_DOMAIN, NOTE_OPENING_BYTES, public_asset);
     inputs * (hashed(SPENDING_KEY_DOMAIN, 64, 0) + opening + hashed(NULLIFIER_DOMAIN, 192, 0))
@@ -712,8 +722,6 @@ fn circuits_are_as_large_as_their_hashes() {
     let (alice, carol) = (Party::new(), Party::new());
     let notes: Vec<_> = (0..2).map(|_| alice.note(GOLD, 50)).collect();
     let outputs: Vec<_> = (0..2).map(|_| carol.note(GOLD, 50)).collect();
-    // One compression of SHA-512 is 57,947 multiplication gates when its state is secret.
-    const BLOCK: usize = 57_947;
 
     let terms = IssuanceTerms {
         asset_id: GOLD,

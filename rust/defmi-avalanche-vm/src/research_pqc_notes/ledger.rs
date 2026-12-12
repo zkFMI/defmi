@@ -6,7 +6,7 @@ use std::{
 };
 
 use defmi::pqc_notes::proof::{self, Basis, IssuanceTerms, Window, MAX_WINDOW_NOTES};
-use defmi::pqc_notes::{Digest512, PqcNote};
+use defmi::pqc_notes::{Digest512, Operation, PqcNote, ReleaseReason, Reservation};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use zkfmi_crypto::mode::{DeploymentCryptoPolicy, PqcMode};
@@ -139,6 +139,7 @@ impl PendingTransition {
 enum OwnedBasis {
     Issue(IssuanceTerms),
     Transfer(Window),
+    Reservations(Vec<Reservation>),
 }
 
 impl OwnedBasis {
@@ -146,6 +147,7 @@ impl OwnedBasis {
         match self {
             OwnedBasis::Issue(terms) => Basis::Issue(terms),
             OwnedBasis::Transfer(window) => Basis::Transfer(window),
+            OwnedBasis::Reservations(reservations) => Basis::Reservations(reservations),
         }
     }
 }
@@ -165,6 +167,9 @@ pub struct ResearchPqcNotesState {
     /// Amount issued per asset, by hexadecimal asset identifier.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) supply: BTreeMap<String, u64>,
+    /// Live venue reservations keyed by `head.reservation_id`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) reservations: BTreeMap<Digest512, Reservation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) pending: BTreeMap<Digest512, PendingTransition>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -202,27 +207,53 @@ impl ResearchPqcNotesState {
         self.receipts.get(operation_id)
     }
 
+    pub fn reservation(&self, reservation_id: &Digest512) -> Option<&Reservation> {
+        self.reservations.get(reservation_id)
+    }
+
+    pub fn reservation_count(&self) -> usize {
+        self.reservations.len()
+    }
+
     /// Chunks received so far for a pending transition.
     pub fn uploaded_chunks(&self, operation_id: &Digest512) -> Option<usize> {
         self.pending.get(operation_id).map(|p| p.chunks.len())
     }
 
     fn basis(&self, request: &TransitionRequest) -> Result<OwnedBasis, String> {
-        match request.basis {
-            BasisRequest::Issue { terms } => Ok(OwnedBasis::Issue(terms)),
+        match &request.basis {
+            BasisRequest::Issue { terms } => Ok(OwnedBasis::Issue(*terms)),
             BasisRequest::Transfer {
                 window_start,
                 window_notes,
             } => {
-                let count = window_notes as usize;
+                let count = *window_notes as usize;
                 let notes = self
-                    .notes(window_start, count)
+                    .notes(*window_start, count)
                     .filter(|_| (1..=MAX_WINDOW_NOTES).contains(&count))
                     .ok_or("PQC membership window is not a run of the ledger's notes")?;
                 Ok(OwnedBasis::Transfer(Window {
-                    start: window_start,
+                    start: *window_start,
                     commitments: notes.iter().map(|note| note.commitment).collect(),
                 }))
+            }
+            BasisRequest::Reservations { reservation_ids } => {
+                if reservation_ids.is_empty() || reservation_ids.len() > 2 {
+                    return Err("PQC reservation basis must name 1 or 2 live reservations".into());
+                }
+                let mut seen = BTreeSet::new();
+                let mut list = Vec::with_capacity(reservation_ids.len());
+                for id in reservation_ids {
+                    if !seen.insert(*id) {
+                        return Err("PQC reservation basis repeats a reservation".into());
+                    }
+                    let reservation = self
+                        .reservations
+                        .get(id)
+                        .ok_or("PQC reservation does not exist or is already closed")?;
+                    list.push(reservation.clone());
+                }
+                Ok(OwnedBasis::Reservations(list))
             }
         }
     }
@@ -262,16 +293,25 @@ impl ResearchPqcNotesState {
             return Err("PQC note supply is not canonical".into());
         }
 
-        // The receipts account for every note exactly once.
+        // Validate live reservations.
+        for (id, reservation) in &self.reservations {
+            reservation.validate_syntax()?;
+            if reservation.head.reservation_id != *id {
+                return Err("PQC reservation is misfiled under another identifier".into());
+            }
+        }
+
+        // The receipts account for every note exactly once (zero-output reserves are allowed).
         let mut created: Vec<_> = self
             .receipts
             .values()
+            .filter(|receipt| receipt.outputs > 0)
             .map(|receipt| (receipt.first_output, u64::from(receipt.outputs)))
             .collect();
         created.sort_unstable();
         let mut next = 0u64;
         for (first, outputs) in created {
-            if first != next || outputs == 0 {
+            if first != next {
                 return Err("PQC note receipts do not account for the note list".into());
             }
             next += outputs;
@@ -282,6 +322,9 @@ impl ResearchPqcNotesState {
 
         let (mut reserved_bytes, mut reserved_notes) = (0usize, self.notes.len());
         let mut supply = self.supply.clone();
+        let mut pending_new_reservations: BTreeSet<Digest512> =
+            self.reservations.keys().copied().collect();
+        let mut locked_reservations: BTreeSet<Digest512> = BTreeSet::new();
         for (operation_id, pending) in &self.pending {
             let request = &pending.request;
             if request.statement.operation_id != *operation_id
@@ -317,7 +360,21 @@ impl ResearchPqcNotesState {
             {
                 return Err("PQC output commitment already exists or is reserved".into());
             }
-            if let BasisRequest::Issue { terms } = request.basis {
+            if matches!(request.statement.operation, Operation::Reserve { .. }) {
+                for head in &request.statement.reservation_heads {
+                    if !pending_new_reservations.insert(head.reservation_id) {
+                        return Err("PQC reservation identifier already exists or is pending".into());
+                    }
+                }
+            }
+            if let BasisRequest::Reservations { reservation_ids } = &request.basis {
+                for id in reservation_ids {
+                    if !locked_reservations.insert(*id) {
+                        return Err("PQC reservation is already locked by another pending transition".into());
+                    }
+                }
+            }
+            if let BasisRequest::Issue { terms } = &request.basis {
                 let total = supply.entry(hex::encode(terms.asset_id)).or_default();
                 *total = total
                     .checked_add(terms.amount)
@@ -353,6 +410,7 @@ impl ResearchPqcNotesState {
             self.sequence,
             &self.nullifiers,
             &self.supply,
+            &self.reservations,
             pending,
             &self.receipts,
         ))
@@ -368,11 +426,65 @@ impl ResearchPqcNotesState {
         hash.finalize().into()
     }
 
+    fn check_reservation_time(
+        &self,
+        statement: &defmi::pqc_notes::TransitionStatement,
+        timestamp: u64,
+    ) -> Result<(), String> {
+        match statement.operation {
+            Operation::Reserve { .. } => {
+                if statement
+                    .reservation_heads
+                    .iter()
+                    .any(|head| head.expires_at <= timestamp)
+                {
+                    return Err("PQC reservation expiry must be after block timestamp".into());
+                }
+            }
+            Operation::Fill {
+                securities_reservation,
+                cash_reservation,
+                ..
+            } => {
+                for id in [securities_reservation, cash_reservation] {
+                    let reservation = self
+                        .reservations
+                        .get(&id)
+                        .ok_or("PQC reservation does not exist or is already closed")?;
+                    if timestamp >= reservation.head.expires_at {
+                        return Err("PQC reservation has expired and cannot be filled".into());
+                    }
+                }
+            }
+            Operation::Release {
+                reservation_id,
+                reason: ReleaseReason::Expired,
+            } => {
+                let reservation = self
+                    .reservations
+                    .get(&reservation_id)
+                    .ok_or("PQC reservation does not exist or is already closed")?;
+                if timestamp < reservation.head.expires_at {
+                    return Err("PQC reservation has not yet expired".into());
+                }
+            }
+            Operation::Issue { .. }
+            | Operation::Transfer
+            | Operation::Release {
+                reason: ReleaseReason::Cancelled,
+                ..
+            }
+            | Operation::Claim { .. } => {}
+        }
+        Ok(())
+    }
+
     pub(super) fn begin(
         &mut self,
         request: TransitionRequest,
         parent: [u8; 32],
         policy: Option<&DeploymentCryptoPolicy>,
+        timestamp: u64,
     ) -> Result<(), String> {
         let operation_id = request.statement.operation_id;
         if request.statement.canonical_parent != parent {
@@ -381,6 +493,7 @@ impl ResearchPqcNotesState {
         if self.pending.contains_key(&operation_id) || self.receipts.contains_key(&operation_id) {
             return Err("PQC note operation was already begun or committed".into());
         }
+        self.check_reservation_time(&request.statement, timestamp)?;
         self.pending.insert(
             operation_id,
             PendingTransition {
@@ -418,7 +531,7 @@ impl ResearchPqcNotesState {
     /// moves on, so the approval that reached the check cannot reach it a second time.
     /// Checking a proof is the one expensive step of this ledger, and a refusal that left
     /// the state as it was could be asked for again and again with the same approved bytes.
-    pub(super) fn commit(&mut self, operation_id: &Digest512) -> Result<(), String> {
+    pub(super) fn commit(&mut self, operation_id: &Digest512, timestamp: u64) -> Result<(), String> {
         let pending = self
             .pending
             .get(operation_id)
@@ -427,6 +540,7 @@ impl ResearchPqcNotesState {
             return Err("PQC note proof upload is incomplete".into());
         }
         let request = &pending.request;
+        self.check_reservation_time(&request.statement, timestamp)?;
         let basis = self.basis(request)?;
         let issued = match &basis {
             OwnedBasis::Issue(terms) => {
@@ -436,7 +550,7 @@ impl ResearchPqcNotesState {
                     .ok_or("PQC note supply would overflow")?;
                 Some((hex::encode(terms.asset_id), total))
             }
-            OwnedBasis::Transfer(_) => None,
+            OwnedBasis::Transfer(_) | OwnedBasis::Reservations(_) => None,
         };
         let receipt = NoteReceipt {
             statement_digest: request.statement.digest()?,
@@ -455,6 +569,34 @@ impl ResearchPqcNotesState {
             // The verdict is the absence of a receipt for this operation. Its wording can
             // be had from `proof::verify` by anyone who holds the statement and the proof.
             return Ok(());
+        }
+        match pending.request.statement.operation {
+            Operation::Reserve { .. } => {
+                for head in pending.request.statement.reservation_heads {
+                    self.reservations.insert(
+                        head.reservation_id,
+                        Reservation {
+                            head,
+                            written_by: *operation_id,
+                        },
+                    );
+                }
+            }
+            Operation::Fill { .. } => {
+                for head in pending.request.statement.reservation_heads {
+                    self.reservations.insert(
+                        head.reservation_id,
+                        Reservation {
+                            head,
+                            written_by: *operation_id,
+                        },
+                    );
+                }
+            }
+            Operation::Release { reservation_id, .. } => {
+                self.reservations.remove(&reservation_id);
+            }
+            Operation::Issue { .. } | Operation::Transfer | Operation::Claim { .. } => {}
         }
         self.notes.extend(
             pending

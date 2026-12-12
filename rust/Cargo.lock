@@ -1105,7 +1105,7 @@ dependencies = [
  "thiserror 1.0.69",
  "triptych",
  "zeroize",
- "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908)",
+ "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958)",
  "zkfmi-measure",
  "zkfmi-voleith",
  "zkfmi-zk",
@@ -1137,7 +1137,7 @@ dependencies = [
  "tokio",
  "tonic",
  "zkfmi-cosnark-trial",
- "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908)",
+ "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958)",
  "zkfmi-zk",
  "zkpi",
  "zkpi-committee",
@@ -1161,7 +1161,7 @@ dependencies = [
  "rand_core 0.6.4",
  "serde_json",
  "sha2 0.10.9",
- "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908)",
+ "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958)",
  "zkfmi-measure",
  "zkfmi-zk",
  "zkpi",
@@ -1203,7 +1203,7 @@ dependencies = [
 [[package]]
 name = "dekyx-core"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/dekyx.git?rev=0250b80e35269241c078aba893d0cea91f7bc446#0250b80e35269241c078aba893d0cea91f7bc446"
+source = "git+https://github.com/zkFMI/dekyx.git?rev=1989f7602022e00c7d2695d0aaeff068e5c540ac#1989f7602022e00c7d2695d0aaeff068e5c540ac"
 dependencies = [
  "curve25519-dalek 4.1.3",
  "ed25519-dalek 2.2.0",
@@ -1212,7 +1212,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.20",
- "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908)",
+ "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958)",
 ]
 
 [[package]]
@@ -3925,7 +3925,7 @@ dependencies = [
 [[package]]
 name = "qomm-audit"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
+source = "git+https://github.com/zkFMI/zkpi.git?rev=df6f22efe0e7a9c1a27003b35ba922de5452e71b#df6f22efe0e7a9c1a27003b35ba922de5452e71b"
 dependencies = [
  "ed25519-dalek 2.2.0",
  "hex",
@@ -3936,7 +3936,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 1.0.69",
- "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908)",
+ "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958)",
  "zkfmi-zk",
  "zkpi-proofs",
 ]
@@ -3956,7 +3956,7 @@ dependencies = [
 [[package]]
 name = "qomm-dsl"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
+source = "git+https://github.com/zkFMI/zkpi.git?rev=df6f22efe0e7a9c1a27003b35ba922de5452e71b#df6f22efe0e7a9c1a27003b35ba922de5452e71b"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -3964,7 +3964,7 @@ dependencies = [
 [[package]]
 name = "qomm-mpc"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
+source = "git+https://github.com/zkFMI/zkpi.git?rev=df6f22efe0e7a9c1a27003b35ba922de5452e71b#df6f22efe0e7a9c1a27003b35ba922de5452e71b"
 dependencies = [
  "qomm-dsl",
  "rand_core 0.6.4",
@@ -3977,7 +3977,7 @@ dependencies = [
 [[package]]
 name = "qomm-sim"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
+source = "git+https://github.com/zkFMI/zkpi.git?rev=df6f22efe0e7a9c1a27003b35ba922de5452e71b#df6f22efe0e7a9c1a27003b35ba922de5452e71b"
 dependencies = [
  "zkfmi-measure",
 ]
@@ -5768,7 +5768,7 @@ dependencies = [
 [[package]]
 name = "zkfmi-cosnark-trial"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908#9f95ffc0bb3206517ffadb70223f2ebbcad5e908"
+source = "git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958#a7b96a43909fdf548fa935ea8f9cbee942b1a958"
 dependencies = [
  "ark-bn254",
  "ark-ff 0.5.0",
@@ -5806,7 +5806,7 @@ dependencies = [
 [[package]]
 name = "zkfmi-crypto"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908#9f95ffc0bb3206517ffadb70223f2ebbcad5e908"
+source = "git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958#a7b96a43909fdf548fa935ea8f9cbee942b1a958"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -5825,20 +5825,20 @@ dependencies = [
  "toml 0.8.23",
  "x25519-dalek 2.0.1",
  "zeroize",
+ "zkfmi-voleith",
 ]
 
 [[package]]
 name = "zkfmi-measure"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
+source = "git+https://github.com/zkFMI/zkpi.git?rev=df6f22efe0e7a9c1a27003b35ba922de5452e71b#df6f22efe0e7a9c1a27003b35ba922de5452e71b"
 
 [[package]]
 name = "zkfmi-voleith"
 version = "0.1.0"
+source = "git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958#a7b96a43909fdf548fa935ea8f9cbee942b1a958"
 dependencies = [
- "hex",
  "rand_core 0.6.4",
- "sha2 0.10.9",
  "sha3 0.10.9",
  "zeroize",
 ]
@@ -5846,7 +5846,7 @@ dependencies = [
 [[package]]
 name = "zkfmi-zk"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
+source = "git+https://github.com/zkFMI/zkpi.git?rev=df6f22efe0e7a9c1a27003b35ba922de5452e71b#df6f22efe0e7a9c1a27003b35ba922de5452e71b"
 dependencies = [
  "bulletproofs",
  "curve25519-dalek 4.1.3",
@@ -5859,7 +5859,7 @@ dependencies = [
 [[package]]
 name = "zkpi"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
+source = "git+https://github.com/zkFMI/zkpi.git?rev=df6f22efe0e7a9c1a27003b35ba922de5452e71b#df6f22efe0e7a9c1a27003b35ba922de5452e71b"
 dependencies = [
  "bulletproofs",
  "curve25519-dalek 4.1.3",
@@ -5870,7 +5870,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908)",
+ "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958)",
  "zkfmi-zk",
  "zkpi-proofs",
 ]
@@ -5878,7 +5878,7 @@ dependencies = [
 [[package]]
 name = "zkpi-committee"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
+source = "git+https://github.com/zkFMI/zkpi.git?rev=df6f22efe0e7a9c1a27003b35ba922de5452e71b#df6f22efe0e7a9c1a27003b35ba922de5452e71b"
 dependencies = [
  "base64",
  "curve25519-dalek 4.1.3",
@@ -5898,7 +5898,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 1.0.69",
  "zeroize",
- "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908)",
+ "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958)",
  "zkfmi-zk",
  "zkpi",
  "zkpi-optimistic",
@@ -5920,7 +5920,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 1.0.69",
- "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908)",
+ "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958)",
  "zkfmi-zk",
  "zkpi",
  "zkpi-committee",
@@ -5929,7 +5929,7 @@ dependencies = [
 [[package]]
 name = "zkpi-optimistic"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
+source = "git+https://github.com/zkFMI/zkpi.git?rev=df6f22efe0e7a9c1a27003b35ba922de5452e71b#df6f22efe0e7a9c1a27003b35ba922de5452e71b"
 dependencies = [
  "hex",
  "serde",
@@ -5940,7 +5940,7 @@ dependencies = [
 [[package]]
 name = "zkpi-proofs"
 version = "0.1.0"
-source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
+source = "git+https://github.com/zkFMI/zkpi.git?rev=df6f22efe0e7a9c1a27003b35ba922de5452e71b#df6f22efe0e7a9c1a27003b35ba922de5452e71b"
 dependencies = [
  "bulletproofs",
  "curve25519-dalek 4.1.3",
@@ -5951,7 +5951,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "zeroize",
- "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908)",
+ "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=a7b96a43909fdf548fa935ea8f9cbee942b1a958)",
  "zkfmi-zk",
 ]
 

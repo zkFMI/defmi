@@ -567,7 +567,7 @@ impl Harness {
         self.evidence.transitions.push(Transition {
             label: label.to_string(),
             operation_id: request.statement.operation_id,
-            basis: request.basis,
+            basis: request.basis.clone(),
             nullifiers: request.statement.nullifiers.len(),
             outputs: request.statement.outputs.len(),
             proof_bytes: proof.len(),

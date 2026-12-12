@@ -7,9 +7,12 @@
 //! In particular, anonymous spends expose nullifiers, never source note IDs or
 //! membership indices. The new proved relation must retain that privacy boundary.
 //!
-//! [`proof`] holds the relations that are proved so far: issuance and transfer.
+//! [`proof`] holds the relations a holder proves alone: issuance, transfer and reservation.
+//! [`venue`] holds what the nodes of a venue prove together about reservations they hold
+//! only shares of: a fill between two of them, and a cancellation.
 
 pub mod proof;
+pub mod venue;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256, Sha512};
@@ -168,7 +171,7 @@ impl NoteOpening {
         Ok(PqcNote {
             version: VERSION,
             commitment,
-            encrypted_opening,
+            encrypted_opening: Some(encrypted_opening),
         })
     }
 
@@ -193,7 +196,7 @@ impl NoteOpening {
             PqcNote {
                 version: VERSION,
                 commitment,
-                encrypted_opening,
+                encrypted_opening: Some(encrypted_opening),
             },
             witness,
         ))
@@ -309,15 +312,29 @@ pub fn delivery_context(
 
 /// Public note commitment and authenticated encrypted opening. No owner name,
 /// long-lived public key, balance, serial secret or source note index is public.
+///
+/// A note that comes out of a reservation carries no encrypted opening: nobody holds its
+/// opening to encrypt it. Its owner derives the opening from the one they reserved with
+/// ([`NoteOpening::remaining`], [`NoteOpening::proceeds`]).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PqcNote {
     pub version: u16,
     pub commitment: Digest512,
-    pub encrypted_opening: SealedMessage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_opening: Option<SealedMessage>,
 }
 
 impl PqcNote {
+    /// A note whose owner derives its opening.
+    pub fn derived(commitment: Digest512) -> Self {
+        Self {
+            version: VERSION,
+            commitment,
+            encrypted_opening: None,
+        }
+    }
+
     /// Recover an owned opening, verifying both its full commitment and the
     /// recipient's separate spending key. Decryption alone is not ownership.
     /// This wallet check is NOT a public proof verifier or spend authorization.
@@ -332,6 +349,8 @@ impl PqcNote {
         self.validate_syntax()?;
         let plaintext = self
             .encrypted_opening
+            .as_ref()
+            .ok_or("this PQC note carries no opening: its owner derives it")?
             .open(
                 recipient,
                 SealingPurpose::NoteOpening,
@@ -354,9 +373,11 @@ impl PqcNote {
             return Err("unsupported PQC note version".into());
         }
         self.commitment.require_nonzero()?;
-        self.encrypted_opening
-            .validate(SealingPurpose::NoteOpening, NOTE_OPENING_BYTES)
-            .map_err(|_| "invalid PQC note opening envelope".into())
+        self.encrypted_opening.as_ref().map_or(Ok(()), |sealed| {
+            sealed
+                .validate(SealingPurpose::NoteOpening, NOTE_OPENING_BYTES)
+                .map_err(|_| "invalid PQC note opening envelope".into())
+        })
     }
 
     /// The accumulator commits to the ciphertext too. Computing this ID does
@@ -384,7 +405,7 @@ pub struct ReservationHead {
 }
 
 impl ReservationHead {
-    fn validate_syntax(&self) -> Result<(), String> {
+    pub fn validate_syntax(&self) -> Result<(), String> {
         for digest in [
             self.reservation_id,
             self.authority_digest,
@@ -401,6 +422,22 @@ impl ReservationHead {
             return Err("invalid PQC reservation head".into());
         }
         Ok(())
+    }
+}
+
+/// A reservation as a ledger holds it: its current head and the operation that wrote it.
+/// The next head names that operation as its `previous_receipt`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reservation {
+    pub head: ReservationHead,
+    pub written_by: Digest512,
+}
+
+impl Reservation {
+    pub fn validate_syntax(&self) -> Result<(), String> {
+        self.head.validate_syntax()?;
+        self.written_by.require_nonzero()
     }
 }
 
@@ -637,10 +674,10 @@ mod tests {
             let mut changed = note.clone();
             match field {
                 0 => changed.commitment.0[0] ^= 1,
-                1 => changed.encrypted_opening.ciphertext[0] ^= 1,
-                2 => changed.encrypted_opening.tag[0] ^= 1,
-                3 => changed.encrypted_opening.purpose = SealingPurpose::PrivateMpcInput,
-                4 => changed.encrypted_opening.kem_ciphertext[32] ^= 1,
+                1 => sealed(&mut changed).ciphertext[0] ^= 1,
+                2 => sealed(&mut changed).tag[0] ^= 1,
+                3 => sealed(&mut changed).purpose = SealingPurpose::PrivateMpcInput,
+                4 => sealed(&mut changed).kem_ciphertext[32] ^= 1,
                 _ => changed.version = 0,
             }
             assert!(changed
@@ -652,6 +689,23 @@ mod tests {
         assert_eq!(decoded.id(&policy()).unwrap(), note.id(&policy()).unwrap());
         assert!(!wire.contains("ownership_secret"));
         assert!(!wire.contains("nullifier_secret"));
+
+        // A note without an opening says so by leaving the field out, and nobody opens it.
+        let derived = PqcNote::derived(note.commitment);
+        derived.validate_syntax().unwrap();
+        let wire = serde_json::to_string(&derived).unwrap();
+        assert!(!wire.contains("encrypted_opening"));
+        assert_eq!(serde_json::from_str::<PqcNote>(&wire).unwrap(), derived);
+        assert_ne!(derived.id(&policy()).unwrap(), note.id(&policy()).unwrap());
+        let refusal = derived
+            .open(&policy(), &recipient, &spending_key, &context)
+            .err()
+            .unwrap();
+        assert!(refusal.contains("carries no opening"));
+    }
+
+    fn sealed(note: &mut PqcNote) -> &mut SealedMessage {
+        note.encrypted_opening.as_mut().unwrap()
     }
 
     #[test]
@@ -672,9 +726,9 @@ mod tests {
         for field in 0..4 {
             let mut changed = note.clone();
             match field {
-                0 => changed.encrypted_opening.nonce[0] ^= 1,
-                1 => changed.encrypted_opening.ciphertext[0] ^= 1,
-                2 => changed.encrypted_opening.tag[0] ^= 1,
+                0 => sealed(&mut changed).nonce[0] ^= 1,
+                1 => sealed(&mut changed).ciphertext[0] ^= 1,
+                2 => sealed(&mut changed).tag[0] ^= 1,
                 _ => changed.commitment.0[0] ^= 1,
             }
             assert_ne!(changed.id(&policy()).unwrap(), id);

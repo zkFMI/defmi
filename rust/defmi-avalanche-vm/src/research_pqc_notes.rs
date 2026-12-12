@@ -50,14 +50,27 @@ pub use ledger::{NoteReceipt, ResearchPqcNotesState};
 pub use query::QUERY_METHODS;
 pub use wire::{Action, BasisRequest, OperationRef, ProofChunk, TransitionRequest};
 
-pub const BEGIN_METHOD: &str = "defmivm.issueResearchPqcNoteBegin";
-pub const CHUNK_METHOD: &str = "defmivm.issueResearchPqcNoteProofChunk";
-pub const COMMIT_METHOD: &str = "defmivm.issueResearchPqcNoteCommit";
-pub const ABORT_METHOD: &str = "defmivm.issueResearchPqcNoteAbort";
-pub const METHODS: [&str; 4] = [BEGIN_METHOD, CHUNK_METHOD, COMMIT_METHOD, ABORT_METHOD];
+pub const BEGIN_METHOD: &str = "defmivm.issuePqcNoteBegin";
+pub const CHUNK_METHOD: &str = "defmivm.issuePqcNoteProofChunk";
+pub const COMMIT_METHOD: &str = "defmivm.issuePqcNoteCommit";
+pub const ABORT_METHOD: &str = "defmivm.issuePqcNoteAbort";
+pub const LEGACY_BEGIN_METHOD: &str = "defmivm.issueResearchPqcNoteBegin";
+pub const LEGACY_CHUNK_METHOD: &str = "defmivm.issueResearchPqcNoteProofChunk";
+pub const LEGACY_COMMIT_METHOD: &str = "defmivm.issueResearchPqcNoteCommit";
+pub const LEGACY_ABORT_METHOD: &str = "defmivm.issueResearchPqcNoteAbort";
+pub const METHODS: [&str; 8] = [
+    BEGIN_METHOD,
+    CHUNK_METHOD,
+    COMMIT_METHOD,
+    ABORT_METHOD,
+    LEGACY_BEGIN_METHOD,
+    LEGACY_CHUNK_METHOD,
+    LEGACY_COMMIT_METHOD,
+    LEGACY_ABORT_METHOD,
+];
 
 pub const PROOF_CHUNK_BYTES: usize = 512 * 1024;
-/// Largest proof of one transition: about four notes spent into four.
+/// Largest proof of one transition: joint multi-prover venue fills or four-in four-out transfers.
 pub const MAX_PROOF_BYTES: usize = 8 * 1024 * 1024;
 /// Proof bytes all pending transitions may reserve together.
 pub const MAX_PENDING_PROOF_BYTES: usize = 16 * 1024 * 1024;
@@ -71,6 +84,7 @@ pub(crate) fn execute(
     state: &mut State,
     params: &Map<String, Value>,
     authorizer: &QuorumAuthorizer,
+    timestamp: u64,
 ) -> Result<[u8; 32], String> {
     let action = Action::decode(method, params)?;
     let statement = action.approval_statement()?;
@@ -80,10 +94,12 @@ pub(crate) fn execute(
             let (parent, policy) = (state.root(), state.deployment_crypto_policy.clone());
             state
                 .research_pqc_notes
-                .begin(*request, parent, policy.as_ref())?;
+                .begin(*request, parent, policy.as_ref(), timestamp)?;
         }
         Action::Chunk(chunk) => state.research_pqc_notes.append(chunk)?,
-        Action::Commit(operation_id) => state.research_pqc_notes.commit(&operation_id)?,
+        Action::Commit(operation_id) => state
+            .research_pqc_notes
+            .commit(&operation_id, timestamp)?,
         Action::Abort(operation_id) => state.research_pqc_notes.abort(&operation_id)?,
     }
     let ledger = &mut state.research_pqc_notes;

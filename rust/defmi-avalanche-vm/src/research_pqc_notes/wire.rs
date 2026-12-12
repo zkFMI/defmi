@@ -9,7 +9,8 @@ use serde_json::{json, Map, Value};
 
 use super::{
     action_digest, canonical_base64, decode, sha512, ABORT_METHOD, BEGIN_METHOD, CHUNK_METHOD,
-    COMMIT_METHOD, PROOF_CHUNK_BYTES,
+    COMMIT_METHOD, LEGACY_ABORT_METHOD, LEGACY_BEGIN_METHOD, LEGACY_CHUNK_METHOD,
+    LEGACY_COMMIT_METHOD, PROOF_CHUNK_BYTES,
 };
 use crate::{
     block::MAX_TRANSACTION_BYTES, execution::require_keys, transaction::TransactionEnvelope,
@@ -21,7 +22,7 @@ const COMMIT_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:COMMIT:v1";
 const ABORT_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:ABORT:v1";
 
 /// What a transition is proved against, as a transaction names it.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -33,9 +34,14 @@ pub enum BasisRequest {
         terms: IssuanceTerms,
     },
     /// Entries `window_start .. window_start + window_notes` of the ledger's note list.
+    /// Used by both `Transfer` and `Reserve`.
     Transfer {
         window_start: u64,
         window_notes: u32,
+    },
+    /// Live reservations held by this ledger, in the exact order required by `Fill` or `Release`.
+    Reservations {
+        reservation_ids: Vec<Digest512>,
     },
 }
 
@@ -130,10 +136,12 @@ impl Action {
             params.get(name).ok_or(format!("missing field {name}"))
         };
         match method {
-            BEGIN_METHOD => decode(read("transition")?, "transition").map(Action::begin),
-            CHUNK_METHOD => decode(read("chunk")?, "chunk").map(Action::Chunk),
-            COMMIT_METHOD => reference(read("commit")?).map(Action::Commit),
-            ABORT_METHOD => reference(read("abort")?).map(Action::Abort),
+            BEGIN_METHOD | LEGACY_BEGIN_METHOD => {
+                decode(read("transition")?, "transition").map(Action::begin)
+            }
+            CHUNK_METHOD | LEGACY_CHUNK_METHOD => decode(read("chunk")?, "chunk").map(Action::Chunk),
+            COMMIT_METHOD | LEGACY_COMMIT_METHOD => reference(read("commit")?).map(Action::Commit),
+            ABORT_METHOD | LEGACY_ABORT_METHOD => reference(read("abort")?).map(Action::Abort),
             _ => Err(format!("{method} is not a PQC note transaction")),
         }
     }
