@@ -33,6 +33,7 @@ use crate::pqc_notes::{policy_encoding, Reservation, TransitionStatement};
 
 const HANDSHAKE_DOMAIN: &[u8] = b"DEFMI:PQC-VENUE-MESH-HANDSHAKE:v1";
 const CHANNEL_DOMAIN: &[u8] = b"DEFMI:PQC-VENUE-MESH-CHANNEL:v1";
+const MAX_HANDSHAKE_FRAME_BYTES: usize = 64 * 1024;
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
 
 /// Static pinned identity and network endpoint of one peer in the venue mesh.
@@ -94,13 +95,13 @@ fn write_blob(stream: &mut TcpStream, data: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("PQ mesh write failed: {e}"))
 }
 
-fn read_blob(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+fn read_blob(stream: &mut TcpStream, max_len: usize) -> Result<Vec<u8>, String> {
     let mut len_buf = [0u8; 4];
     stream
         .read_exact(&mut len_buf)
         .map_err(|e| format!("PQ mesh read length failed: {e}"))?;
     let len = u32::from_be_bytes(len_buf) as usize;
-    if len > MAX_FRAME_BYTES {
+    if len > max_len {
         return Err("PQ mesh incoming frame exceeds maximum size".into());
     }
     let mut buf = vec![0u8; len];
@@ -177,7 +178,7 @@ impl PqMeshChannel {
                     let _ = stream.set_read_timeout(Some(io_timeout));
                     let _ = stream.set_write_timeout(Some(io_timeout));
 
-                    let claimed_id = read_blob(&mut stream)?;
+                    let claimed_id = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
                     if claimed_id.len() != 2 {
                         return Err("invalid PQ mesh peer hello".into());
                     }
@@ -198,8 +199,8 @@ impl PqMeshChannel {
                     write_blob(&mut stream, &kem_pk)?;
                     write_blob(&mut stream, &resp_sig)?;
 
-                    let kem_ct = read_blob(&mut stream)?;
-                    let init_sig = read_blob(&mut stream)?;
+                    let kem_ct = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
+                    let init_sig = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
                     let init_msg = initiator_transcript(
                         &session_id,
                         init_u16,
@@ -250,8 +251,8 @@ impl PqMeshChannel {
                 let dst_u16 = dst_idx as u16;
                 write_blob(&mut stream, &self_u16.to_be_bytes())?;
 
-                let kem_pk = read_blob(&mut stream)?;
-                let resp_sig = read_blob(&mut stream)?;
+                let kem_pk = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
+                let resp_sig = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
                 let resp_msg = responder_transcript(&session_id, self_u16, dst_u16, &kem_pk);
                 HybridVerifier
                     .verify(
@@ -344,7 +345,7 @@ impl PqMeshChannel {
                                     write_blob(&mut writer, &tx_frame)
                                         .map_err(|_| zkfmi_voleith::Error::Disagreement)
                                 });
-                                let recv_res = read_blob(&mut link.stream)
+                                let recv_res = read_blob(&mut link.stream, MAX_FRAME_BYTES)
                                     .map_err(|_| zkfmi_voleith::Error::Disagreement);
                                 let send_res = send_handle
                                     .join()
