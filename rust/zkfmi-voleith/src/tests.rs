@@ -130,17 +130,16 @@ fn sha512_circuit_matches_the_reference_at_every_padding_boundary() {
 }
 
 #[test]
-fn a_fully_secret_compression_costs_at_most_58120_gates() {
-    // One block has a public initial state, so some rounds fold; the second block of a
-    // two-block message does not, and is the general case.
-    let one = shape(&preimage(100).0).unwrap();
-    let two = shape(&preimage(228).0).unwrap();
-    let general = two.ands - one.ands;
-    println!("gates: first block {}, later block {general}", one.ands);
-    assert!(general <= 58_120, "{general}");
-    assert!(general >= 57_000, "{general}");
-    assert!(one.ands < general);
-    assert_eq!(one.secrets, 800);
+fn a_compression_of_a_secret_state_and_message_costs_57947_gates() {
+    // Messages of 111, 239 and 367 bytes fill one, two and three blocks. The block that the
+    // third adds has a secret state and a secret message, which is the general case. It costs
+    // as many gates as the Bristol-fashion SHA-512 circuit has AND gates; that circuit also
+    // maps a block and a chaining state to the next state. A first block starts from the
+    // public initial state, so some of its gates fold.
+    let [one, two, three] = [111, 239, 367].map(|len| shape(&preimage(len).0).unwrap());
+    assert_eq!(three.ands - two.ands, 57_947);
+    assert_eq!(one.ands, 56_935);
+    assert_eq!(one.secrets, 8 * 111);
     assert_eq!(one.assertions, 512);
 }
 
@@ -267,6 +266,24 @@ fn a_proof_is_bound_to_its_statement_and_level() {
         verify(Level::L256, &relation, &proof),
         Err(Error::Malformed { .. })
     ));
+    // A proof of another level has another length, so the two refusals above come before
+    // anything is hashed. The level and the size of the circuit are also in the first value
+    // the transcript absorbs, next to the statement.
+    let size = shape(&relation).unwrap();
+    let bytes = relation.statement();
+    let bound = crate::transcript::statement::<3>(&size, &bytes);
+    assert_ne!(bound, crate::transcript::statement::<2>(&size, &bytes));
+    assert_ne!(bound, crate::transcript::statement::<4>(&size, &bytes));
+    let resized: [fn(&mut crate::circuit::Shape); 3] = [
+        |size| size.secrets += 1,
+        |size| size.ands += 1,
+        |size| size.assertions += 1,
+    ];
+    for resize in resized {
+        let mut other = size;
+        resize(&mut other);
+        assert_ne!(bound, crate::transcript::statement::<3>(&other, &bytes));
+    }
 }
 
 /// Runs the honest prover on committed bits that do not satisfy the relation.

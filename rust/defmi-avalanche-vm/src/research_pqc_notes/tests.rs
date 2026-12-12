@@ -218,6 +218,39 @@ impl Chain {
     }
 }
 
+/// An issuance of `outputs` notes of one unit each, announced without being proved: `begin`
+/// reads the statement and the length of the proof, not the proof.
+fn announced(chain: &Chain, to: &Party, outputs: usize) -> TransitionRequest {
+    let terms = IssuanceTerms {
+        asset_id: GOLD,
+        amount: outputs as u64,
+    };
+    let payee = to.payee();
+    let notes = vec![(1u64, &payee); outputs];
+    let draft = proof::draft_issue(
+        &policy(),
+        chain.root(),
+        fresh_id(),
+        &terms,
+        &notes,
+        &mut OsRng,
+    )
+    .unwrap();
+    let len = proof::proof_len(&draft.statement, Basis::Issue(&terms)).unwrap();
+    TransitionRequest::new(
+        draft.statement,
+        BasisRequest::Issue { terms },
+        &vec![0; len],
+    )
+}
+
+/// The most notes one issuance can create with a proof inside the limit for one proof.
+fn largest_issuance(chain: &Chain, to: &Party) -> usize {
+    (1..64)
+        .find(|outputs| announced(chain, to, outputs + 1).proof_len > MAX_PROOF_BYTES as u64)
+        .expect("some issuance has a proof over the limit")
+}
+
 fn refused(result: Result<(), String>, expected: &str) {
     match result {
         Ok(()) => panic!("accepted, but expected a refusal containing {expected:?}"),
@@ -326,7 +359,8 @@ fn notes_are_issued_transferred_and_spent_once() {
     assert_eq!(ledger["receiptCount"], 4);
     assert_eq!(ledger["pending"], json!([]));
 
-    // The final state survives its own encoding, and its root covers every part.
+    // The final state survives its own encoding, and its root covers each part of it. What a
+    // transition that is still waiting adds to the root has a test of its own below.
     let restored = State::decode(&chain.state.encode().unwrap()).unwrap();
     assert!(restored == chain.state);
     let root = chain.root();
@@ -341,6 +375,13 @@ fn notes_are_issued_transferred_and_spent_once() {
     assert_ne!(changed.root(), root);
     let mut changed = chain.state.clone();
     changed.research_pqc_notes.notes.swap(0, 1);
+    assert_ne!(changed.root(), root);
+    let mut changed = chain.state.clone();
+    changed.research_pqc_notes.sequence += 1;
+    assert_ne!(changed.root(), root);
+    let mut changed = chain.state.clone();
+    let receipts = &mut changed.research_pqc_notes.receipts;
+    receipts.values_mut().next().unwrap().proof_sha512 = fresh_id();
     assert_ne!(changed.root(), root);
     let mut changed = chain.state.clone();
     changed.research_pqc_notes.notes.pop();
@@ -373,14 +414,27 @@ fn a_transition_is_refused_unless_every_part_holds() {
     );
     refused(begin(&|r| r.proof_len += 1), "must have");
     refused(begin(&|r| r.proof_len -= 1), "must have");
-    for (start, notes) in [(1, 2), (0, 2), (0, 4), (3, 1), (0, 0), (u64::MAX, 3)] {
-        let result = begin(&|r| {
-            r.basis = BasisRequest::Transfer {
-                window_start: start,
-                window_notes: notes,
-            }
-        });
-        assert!(result.is_err(), "window {start}+{notes} was accepted");
+    // Another run of the ledger's notes than the one the statement names, and windows that
+    // are no run of the ledger's notes at all.
+    const ANOTHER_WINDOW: &str = "differs from its membership window";
+    const NOT_A_RUN: &str = "not a run of the ledger's notes";
+    for (start, notes, reason) in [
+        (1, 2, ANOTHER_WINDOW),
+        (0, 2, ANOTHER_WINDOW),
+        (0, 4, NOT_A_RUN),
+        (3, 1, NOT_A_RUN),
+        (0, 0, NOT_A_RUN),
+        (u64::MAX, 3, NOT_A_RUN),
+    ] {
+        refused(
+            begin(&|r| {
+                r.basis = BasisRequest::Transfer {
+                    window_start: start,
+                    window_notes: notes,
+                }
+            }),
+            reason,
+        );
     }
     refused(
         begin(&|r| {
@@ -401,42 +455,62 @@ fn a_transition_is_refused_unless_every_part_holds() {
     refused(begin(&|r| r.statement.outputs.clear()), "creates notes");
 
     // Only the quorum's approval over exactly this request and this state admits it.
-    let other_root = {
-        let mut elsewhere = base.clone();
-        elsewhere.issue(1, &[(1, &bob)]).unwrap();
-        elsewhere.encode(&Action::begin(TransitionRequest {
-            statement: TransitionStatement {
-                canonical_parent: elsewhere.root(),
-                ..request.statement.clone()
-            },
-            ..request.clone()
-        }))
-    };
+    let mut elsewhere = base.clone();
+    elsewhere.issue(1, &[(1, &bob)]).unwrap();
     let mut target = base.clone();
-    assert!(target
-        .state
-        .apply(&other_root, &target.authorizer, TIME)
-        .is_err());
-    let unsigned = {
-        let mut approval = base
-            .authorizer
-            .approve(
-                Action::begin(request.clone()).approval_statement().unwrap(),
-                base.root(),
-                &base.signers,
-            )
-            .unwrap();
-        approval.approvals.truncate(2);
-        Action::begin(request.clone())
-            .encode(&approval, base.root())
+    let mut submit = |bytes: Vec<u8>| target.state.apply(&bytes, &base.authorizer, TIME).map(drop);
+    // A transaction built against another state is refused before its approval is read.
+    let stale = elsewhere.encode(&Action::begin(TransitionRequest {
+        statement: TransitionStatement {
+            canonical_parent: elsewhere.root(),
+            ..request.statement.clone()
+        },
+        ..request.clone()
+    }));
+    refused(submit(stale), "stale state root");
+    // One built against this state needs an approval of this request at this state. An
+    // approval given at another state, one given here for another request, either of those
+    // relabelled as this one, and one with too few signers are all refused.
+    let begin_request = Action::begin(request.clone());
+    let wanted = begin_request.approval_statement().unwrap();
+    let approve = |statement: [u8; 32], root: [u8; 32]| {
+        base.authorizer
+            .approve(statement, root, &base.signers)
             .unwrap()
     };
-    assert!(target
-        .state
-        .apply(&unsigned, &target.authorizer, TIME)
-        .unwrap_err()
-        .contains("approval is invalid"));
+    let at_another_state = approve(wanted, elsewhere.root());
+    let of_another_request = approve(
+        Action::Abort(operation_id).approval_statement().unwrap(),
+        base.root(),
+    );
+    let mut relabelled_state = at_another_state.clone();
+    relabelled_state.before_root = base.root();
+    let mut relabelled_request = of_another_request.clone();
+    relabelled_request.statement = wanted;
+    let mut too_few = approve(wanted, base.root());
+    too_few.approvals.truncate(2);
+    for (approval, why) in [
+        (at_another_state, "given at another state"),
+        (relabelled_state, "given at another state and relabelled"),
+        (of_another_request, "given for another request"),
+        (
+            relabelled_request,
+            "given for another request and relabelled",
+        ),
+        (too_few, "with too few signers"),
+    ] {
+        match submit(begin_request.encode(&approval, base.root()).unwrap()) {
+            Ok(()) => panic!("admitted under an approval {why}"),
+            Err(error) => assert!(error.contains("approval is invalid"), "{why}: {error}"),
+        }
+    }
     assert!(target.state == base.state);
+    // The approval the quorum gives for it here does admit it, so each refusal above was
+    // about the approval and nothing else.
+    target
+        .state
+        .apply(&base.encode(&begin_request), &base.authorizer, TIME)
+        .unwrap();
 
     // Chunks arrive in order, whole, and only for a pending transition.
     chain.submit(Action::begin(request.clone())).unwrap();
@@ -677,6 +751,13 @@ fn the_ledger_stops_at_its_capacity_and_fits_one_stored_document() {
             refused(result, "at capacity");
         }
     }
+    // It is their number that stops the fifth: the four take a small part of the bytes that
+    // may wait.
+    let waiting_bytes: u64 = waiting[..MAX_PENDING_TRANSITIONS]
+        .iter()
+        .map(|request| request.proof_len)
+        .sum();
+    assert!(waiting_bytes < (MAX_PENDING_PROOF_BYTES / 2) as u64);
 
     // An issuance reserves its amount of the published supply when it begins.
     let mut minted = Chain::new();
@@ -749,4 +830,87 @@ fn the_ledger_stops_at_its_capacity_and_fits_one_stored_document() {
 
     let (request, _) = full.issuance(1, &[(1, &alice)]);
     refused(full.submit(Action::begin(request.clone())), "at capacity");
+}
+
+#[test]
+fn one_proof_has_a_size_limit() {
+    let alice = Party::new();
+    let mut chain = Chain::new();
+    // The proof of an issuance grows with its notes. Both requests announce the length their
+    // statement calls for, so what refuses the larger one is the limit.
+    let outputs = largest_issuance(&chain, &alice);
+    let fits = announced(&chain, &alice, outputs);
+    let too_large = announced(&chain, &alice, outputs + 1);
+    assert!(fits.proof_len <= MAX_PROOF_BYTES as u64);
+    let over = too_large.proof_len;
+    assert!(over > MAX_PROOF_BYTES as u64);
+    println!(
+        "an issuance of {outputs} notes has a proof of {} bytes; of {} notes, {over} bytes",
+        fits.proof_len,
+        outputs + 1
+    );
+    refused(
+        chain.submit(Action::begin(too_large)),
+        &format!("must have {over} bytes and at most {MAX_PROOF_BYTES}"),
+    );
+    chain.submit(Action::begin(fits)).unwrap();
+}
+
+#[test]
+fn the_proofs_in_waiting_have_a_size_limit_together() {
+    let alice = Party::new();
+    let mut chain = Chain::new();
+    let outputs = largest_issuance(&chain, &alice);
+    let each = announced(&chain, &alice, outputs).proof_len as usize;
+    assert!(2 * each <= MAX_PENDING_PROOF_BYTES && 3 * each > MAX_PENDING_PROOF_BYTES);
+    for _ in 0..2 {
+        let request = announced(&chain, &alice, outputs);
+        chain.submit(Action::begin(request)).unwrap();
+    }
+    // A third is refused for the bytes: with it three would wait, which is fewer than may,
+    // and the notes the three would create are a small part of what the list may hold.
+    let third = announced(&chain, &alice, outputs);
+    assert!(chain.ledger().pending.len() + 1 < MAX_PENDING_TRANSITIONS);
+    assert!(chain.ledger().note_count() as usize + 3 * outputs < MAX_NOTES / 2);
+    refused(chain.submit(Action::begin(third)), "at capacity");
+}
+
+#[test]
+fn the_root_covers_a_waiting_transition_and_each_chunk_of_its_proof() {
+    let alice = Party::new();
+    let chain = Chain::new();
+    let (request, proof) = chain.issuance(100, &[(70, &alice), (30, &alice)]);
+    let operation_id = request.statement.operation_id;
+    assert_eq!(proof.len().div_ceil(PROOF_CHUNK_BYTES), 2);
+    let mut damaged = proof.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    let chunk =
+        |bytes: &[u8], index: u32| ProofChunk::from_proof(operation_id, bytes, index).unwrap();
+
+    // The same statement announced with two proofs that differ in their last bit: the
+    // requests differ in the digest of the proof alone, and the roots differ.
+    let other = TransitionRequest::new(request.statement.clone(), request.basis, &damaged);
+    let (mut a, mut b) = (chain.clone(), chain.clone());
+    a.submit(Action::begin(request.clone())).unwrap();
+    b.submit(Action::begin(other)).unwrap();
+    assert_ne!(a.root(), b.root());
+
+    // The same request and the same first chunk give the same root. A second chunk is
+    // admitted whatever it holds, because the proof is compared with the announced digest
+    // only when it is complete. The root tells the two second chunks apart all the same.
+    let mut b = chain.clone();
+    b.submit(Action::begin(request.clone())).unwrap();
+    assert_eq!(a.root(), b.root());
+    for validator in [&mut a, &mut b] {
+        validator.submit(Action::Chunk(chunk(&proof, 0))).unwrap();
+    }
+    assert_eq!(a.root(), b.root());
+    a.submit(Action::Chunk(chunk(&proof, 1))).unwrap();
+    b.submit(Action::Chunk(chunk(&damaged, 1))).unwrap();
+    assert_ne!(a.root(), b.root());
+    a.submit(Action::Commit(operation_id)).unwrap();
+    refused(
+        b.submit(Action::Commit(operation_id)),
+        "differs from the digest that was approved",
+    );
 }

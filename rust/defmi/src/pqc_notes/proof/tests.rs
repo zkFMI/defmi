@@ -218,7 +218,9 @@ fn issuance_is_proved_against_its_terms() {
     reordered.outputs.swap(0, 1);
     assert!(verify(&reordered, basis, &proof).is_err());
 
-    // No part of the proof is slack.
+    // About sixty bytes spread over the proof, one bit of each: none of them is slack. The
+    // proof system's own tests step through a small proof, at every 89th byte and at both
+    // ends of each of its regions.
     for index in (0..proof.len()).step_by(proof.len() / 61) {
         let mut damaged = proof.clone();
         damaged[index] ^= 0x10;
@@ -261,19 +263,21 @@ fn issuance_cannot_create_more_or_another_asset() {
         assert_unprovable(&statement, Basis::Issue(&terms), &[], &[&a, &b], why);
     }
 
-    // Values near the top of the range are added exactly, not modulo 2^64.
-    let (big, one) = (alice.note(GOLD, u64::MAX), alice.note(GOLD, 1));
+    // Values are added exactly, not modulo 2^64. These two outputs come to 2^64 + 70, which
+    // a sum that wrapped would take for the 70 of the terms.
+    let (big, rest) = (alice.note(GOLD, u64::MAX), alice.note(GOLD, 71));
     let wrapped = IssuanceTerms {
         asset_id: GOLD,
-        amount: u64::MAX,
+        amount: 70,
     };
-    let statement = issuance(&wrapped, &[&big, &one], &alice);
+    assert_eq!(u64::MAX.wrapping_add(71), wrapped.amount);
+    let statement = issuance(&wrapped, &[&big, &rest], &alice);
     assert_unprovable(
         &statement,
         Basis::Issue(&wrapped),
         &[],
-        &[&big, &one],
-        "2^64 - 1 plus 1 is not 2^64 - 1",
+        &[&big, &rest],
+        "2^64 - 1 plus 71 is not 70",
     );
 
     for unusable in [
@@ -497,7 +501,94 @@ fn transfer_needs_the_owner_the_listed_note_and_equal_value() {
         &[&carol.note(GOLD, 140)],
         &carol,
     );
-    assert!(twice.validate_syntax().is_err());
+    assert!(twice
+        .validate_syntax()
+        .unwrap_err()
+        .contains("duplicate PQC nullifier"));
+    // Nothing is proved or verified for such a statement: no relation is built for it.
+    for refusal in [
+        proof_len(&twice, basis).map(drop),
+        verify(&twice, basis, &attempt(&honest).unwrap()),
+    ] {
+        assert!(refusal.unwrap_err().contains("duplicate PQC nullifier"));
+    }
+}
+
+#[test]
+fn a_spent_note_is_named_by_its_own_nullifier() {
+    let (alice, bob, carol) = (Party::new(), Party::new(), Party::new());
+    let mine = alice.note(GOLD, 70);
+    let listed = window(8, &[&bob.note(GOLD, 70), &mine, &bob.note(GOLD, 9)]);
+    let honest = [input(&mine, &alice.key, 9)];
+    let paid = carol.note(GOLD, 70);
+    let statement = transfer(&listed, &honest, &[&paid], &carol);
+    let basis = Basis::Transfer(&listed);
+    assert_unchecked_prover_is_the_prover(&statement, basis, &honest, &[&paid]);
+
+    // Everything is as in the honest transfer except the nullifier that is published. If
+    // such a statement could be proved, a note could be spent again under a fresh name each
+    // time, and a list of spent nullifiers would never catch it.
+    let elsewhere = alice.note(GOLD, 70);
+    for (nullifier, why) in [
+        (Digest512::from_bytes([7; 64]), "an arbitrary nullifier"),
+        (
+            elsewhere.nullifier(&policy(), &alice.key).unwrap(),
+            "the nullifier of another note of the same owner",
+        ),
+    ] {
+        let mut renamed = statement.clone();
+        renamed.nullifiers[0] = nullifier;
+        assert_unprovable(&renamed, basis, &honest, &[&paid], why);
+    }
+}
+
+#[test]
+fn a_note_is_not_spent_with_a_key_that_does_not_own_it() {
+    let (alice, bob, carol) = (Party::new(), Party::new(), Party::new());
+    let mine = alice.note(GOLD, 70);
+    let listed = window(8, &[&bob.note(GOLD, 70), &mine, &bob.note(GOLD, 9)]);
+    let paid = carol.note(GOLD, 70);
+    let basis = Basis::Transfer(&listed);
+
+    // Bob knows the whole opening of Alice's note, as the sender of a note does, but not her
+    // key. The wallet names no nullifier for him, so the one his key would give is built
+    // here by hand. With it every published value agrees with what he proves from, and all
+    // that stands in his way is that the owner of a spent note is derived from the key.
+    assert!(mine.nullifier(&policy(), &bob.key).is_err());
+    let mut body = Zeroizing::new([0u8; 192]);
+    body[..64].copy_from_slice(mine.commitment(&policy()).unwrap().as_bytes());
+    body[64..128].copy_from_slice(&mine.bytes[OPENING_NULLIFIER_SECRET]);
+    body[128..].copy_from_slice(&bob.key.secret[..]);
+    let under_bob = identity(NULLIFIER_DOMAIN, &policy(), &body[..]).unwrap();
+    let mut stolen = transfer(&listed, &[input(&mine, &alice.key, 9)], &[&paid], &carol);
+    assert_ne!(stolen.nullifiers[0], under_bob);
+    stolen.nullifiers[0] = under_bob;
+    assert_unprovable(
+        &stolen,
+        basis,
+        &[input(&mine, &bob.key, 9)],
+        &[&paid],
+        "a key that does not own the note, with the nullifier that key gives",
+    );
+}
+
+#[test]
+fn spent_values_are_added_without_wrapping() {
+    let (alice, carol) = (Party::new(), Party::new());
+    // Notes worth 2^64 + 70 together cannot be issued on a ledger whose supply is a u64, but
+    // the relation does not lean on that: what is spent is added exactly, like what is made.
+    let (big, rest) = (alice.note(GOLD, u64::MAX), alice.note(GOLD, 71));
+    let listed = window(0, &[&big, &rest]);
+    let inputs = [input(&big, &alice.key, 0), input(&rest, &alice.key, 1)];
+    let paid = carol.note(GOLD, 70);
+    let statement = transfer(&listed, &inputs, &[&paid], &carol);
+    assert_unprovable(
+        &statement,
+        Basis::Transfer(&listed),
+        &inputs,
+        &[&paid],
+        "2^64 + 70 spent is not 70 made",
+    );
 }
 
 #[test]

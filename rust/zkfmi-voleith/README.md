@@ -53,10 +53,14 @@ which is what the published analysis asks of them; their collision probabilities
 - the correlation itself: for every position `Q = V + u * delta`, with the verifier never
   seeing the hidden leaf, at all three levels;
 - the consistency hash against its matrix definition;
-- the SHA-512 circuit against the `sha2` crate at every padding boundary, and its size
-  (57,947 gates for a block with secret state, the published figure);
+- the SHA-512 circuit against the `sha2` crate at every padding boundary, and its size:
+  57,947 gates for a block whose state and message are both secret, which is the number of
+  AND gates of the Bristol-fashion SHA-512 circuit
+  (<https://nigelsmart.github.io/MPC-Circuits/>);
 - round trips at all three levels; one flipped bit in every region of a proof is refused;
-  a proof does not verify for another statement or level;
+  a proof does not verify for another statement; a proof of another level is refused for
+  its length, and the level and the size of the circuit are part of the first value the
+  transcript absorbs;
 - proofs produced from committed bits that do not satisfy the relation are refused: failed
   assertions, and every single committed bit flipped in turn. `prove_unchecked` runs the
   prover without its own witness check, so that a relation built on this crate can show
