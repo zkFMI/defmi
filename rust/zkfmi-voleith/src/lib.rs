@@ -12,8 +12,10 @@
 
 pub mod circuit;
 pub mod gadgets;
+pub mod shared;
 
 mod consistency;
+mod correlation;
 mod field;
 mod ggm;
 mod layout;
@@ -68,6 +70,10 @@ pub enum Error {
     Malformed { expected: usize, actual: usize },
     /// The proof does not verify.
     Rejected,
+    /// The parties, the threshold, or what a party brought do not allow a joint proof.
+    Access,
+    /// What the parties hold or sent does not fit together; no proof was produced.
+    Disagreement,
 }
 
 impl std::fmt::Display for Error {
@@ -84,6 +90,8 @@ impl std::fmt::Display for Error {
                 )
             }
             Error::Rejected => write!(f, "the proof does not verify"),
+            Error::Access => write!(f, "the parties cannot make a joint proof as set up"),
+            Error::Disagreement => write!(f, "the parties' values do not fit together"),
         }
     }
 }
@@ -97,7 +105,19 @@ pub fn shape<R: Relation>(relation: &R) -> Result<Shape, Error> {
 
 /// Exact length of a proof for this relation.
 pub fn proof_len<R: Relation>(level: Level, relation: &R) -> Result<usize, Error> {
-    Ok(layout::Layout::new(level.limbs(), shape(relation)?.committed()).proof_len())
+    joint_proof_len(level, 1, relation)
+}
+
+/// Exact length of a proof that `provers` parties made together; see [`verify_joint`].
+pub fn joint_proof_len<R: Relation>(
+    level: Level,
+    provers: usize,
+    relation: &R,
+) -> Result<usize, Error> {
+    if provers == 0 {
+        return Err(Error::Rejected);
+    }
+    Ok(layout::Layout::new(level.limbs(), shape(relation)?.committed(), provers).proof_len())
 }
 
 /// Evaluates the relation on a witness without proving anything.
@@ -130,9 +150,9 @@ pub fn prove_unchecked<R: Relation>(
     let entropy = fresh_entropy()?;
     let (shape, bits, _) = prover::evaluate(relation, witness)?;
     match level {
-        Level::L128 => prover::prove_committed::<2, R>(relation, witness, shape, bits, &entropy),
-        Level::L192 => prover::prove_committed::<3, R>(relation, witness, shape, bits, &entropy),
-        Level::L256 => prover::prove_committed::<4, R>(relation, witness, shape, bits, &entropy),
+        Level::L128 => prover::prove_committed::<2, R>(relation, witness, shape, bits, &entropy, 1),
+        Level::L192 => prover::prove_committed::<3, R>(relation, witness, shape, bits, &entropy, 1),
+        Level::L256 => prover::prove_committed::<4, R>(relation, witness, shape, bits, &entropy, 1),
     }
 }
 
@@ -160,9 +180,27 @@ pub fn prove_with_entropy<R: Relation>(
 }
 
 pub fn verify<R: Relation>(level: Level, relation: &R, proof: &[u8]) -> Result<(), Error> {
+    verify_joint(level, 1, relation, proof)
+}
+
+/// Verifies a proof in which `provers` parties each committed a correlation of their own,
+/// as the parties of [`shared::prove`] do: `provers` is one more than their threshold.
+///
+/// The caller fixes `provers`; it is not read from the proof. A proof for another number
+/// has another length and is refused as malformed. The work of verifying grows with
+/// `provers`, since the seed trees of every one of them are opened.
+pub fn verify_joint<R: Relation>(
+    level: Level,
+    provers: usize,
+    relation: &R,
+    proof: &[u8],
+) -> Result<(), Error> {
+    if provers == 0 {
+        return Err(Error::Rejected);
+    }
     match level {
-        Level::L128 => verifier::verify::<2, R>(relation, proof),
-        Level::L192 => verifier::verify::<3, R>(relation, proof),
-        Level::L256 => verifier::verify::<4, R>(relation, proof),
+        Level::L128 => verifier::verify::<2, R>(relation, provers, proof),
+        Level::L192 => verifier::verify::<3, R>(relation, provers, proof),
+        Level::L256 => verifier::verify::<4, R>(relation, provers, proof),
     }
 }

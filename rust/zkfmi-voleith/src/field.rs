@@ -19,6 +19,11 @@ impl<const N: usize> zeroize::DefaultIsZeroes for Gf<N> {}
 
 impl<const N: usize> Gf<N> {
     pub const ZERO: Self = Self([0; N]);
+    pub const ONE: Self = {
+        let mut limbs = [0u64; N];
+        limbs[0] = 1;
+        Self(limbs)
+    };
 
     /// Exponents of the reduction polynomial between its leading term and its constant 1:
     /// x^128 + x^7 + x^2 + x + 1, x^192 + x^7 + x^2 + x + 1, x^256 + x^10 + x^5 + x^2 + 1.
@@ -57,6 +62,40 @@ impl<const N: usize> Gf<N> {
         let low = Self::TAPS.iter().fold(1u64, |acc, tap| acc | (1 << tap));
         out[0] ^= low & 0u64.wrapping_sub(carry);
         Self(out)
+    }
+
+    /// The element whose polynomial has the bits of `value` as its coefficients.
+    pub fn from_small(value: u64) -> Self {
+        let mut limbs = [0u64; N];
+        limbs[0] = value;
+        Self(limbs)
+    }
+
+    /// The product with `from_small(small)`. The time it takes depends on `small`, which
+    /// must be public.
+    pub fn mul_small(self, small: u64) -> Self {
+        let (mut shifted, mut rest, mut out) = (self, small, Self::ZERO);
+        while rest != 0 {
+            if rest & 1 == 1 {
+                out ^= shifted;
+            }
+            shifted = shifted.mul_x();
+            rest >>= 1;
+        }
+        out
+    }
+
+    /// The inverse, or zero for zero: the power 2^(64N) - 2, which is the product of the
+    /// squares self^2, self^4, ..., self^(2^(64N - 1)). For public elements only: the
+    /// number of multiplications is fixed, but nothing else was looked at.
+    pub fn invert(self) -> Self {
+        let mut square = self * self;
+        let mut out = square;
+        for _ in 2..64 * N {
+            square = square * square;
+            out = out * square;
+        }
+        out
     }
 }
 
@@ -204,6 +243,23 @@ mod tests {
         let (a, b, c) = (values[2], values[3], values[4]);
         assert_eq!((a * b) * c, a * (b * c));
         assert_eq!(a * (b ^ c), (a * b) ^ (a * c));
+    }
+
+    #[test]
+    fn inverses_and_small_factors_agree_with_multiplication() {
+        fn agree<const N: usize>() {
+            assert_eq!(Gf::<N>::ZERO.invert(), Gf::ZERO);
+            assert_eq!(Gf::<N>::ONE.invert(), Gf::ONE);
+            for value in &samples::<N>(6)[1..] {
+                assert_eq!(*value * value.invert(), Gf::ONE);
+                for small in [0u64, 1, 2, 3, 7, 16, 0xff, u64::MAX] {
+                    assert_eq!(value.mul_small(small), *value * Gf::from_small(small));
+                }
+            }
+        }
+        agree::<2>();
+        agree::<3>();
+        agree::<4>();
     }
 
     #[test]

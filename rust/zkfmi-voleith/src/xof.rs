@@ -21,6 +21,13 @@ pub(crate) enum Domain {
     Challenge2 = 11,
     Combination = 12,
     Challenge3 = 13,
+    PartySeeds = 14,
+    JointSalt = 15,
+    Resharing = 16,
+    Agreement = 17,
+    Polynomial = 18,
+    DegreeTest = 19,
+    ZeroShare = 20,
 }
 
 pub(crate) struct Xof(Shake256);

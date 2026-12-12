@@ -159,16 +159,20 @@ pub(crate) fn reconstruct<const N: usize>(
 }
 
 /// Places repetition `i`'s byte for each position at byte `i` of that position's element.
+/// The columns of several provers come one prover after the other, `repetitions` each, and
+/// what the provers have for the same repetition is added.
 pub(crate) fn assemble<'a, const N: usize>(
     columns: impl Iterator<Item = &'a Vec<u8>>,
+    repetitions: usize,
     positions: usize,
 ) -> Vec<Gf<N>> {
     let mut out = vec![Gf::<N>::ZERO; positions];
-    for (repetition, column) in columns.enumerate() {
+    for (index, column) in columns.enumerate() {
         assert_eq!(column.len(), positions, "one byte per position");
+        let repetition = index % repetitions;
         let (limb, shift) = (repetition / 8, 8 * (repetition % 8));
         for (element, byte) in out.iter_mut().zip(column) {
-            element.0[limb] |= u64::from(*byte) << shift;
+            element.0[limb] ^= u64::from(*byte) << shift;
         }
     }
     out
@@ -263,8 +267,8 @@ mod tests {
         for (c, o) in committed.iter().zip(&opened) {
             assert_eq!(c.digest, o.digest);
         }
-        let v = assemble::<N>(committed.iter().map(|c| &c.columns), 8 * bytes);
-        let q = assemble::<N>(opened.iter().map(|o| &o.columns), 8 * bytes);
+        let v = assemble::<N>(committed.iter().map(|c| &c.columns), 8 * N, 8 * bytes);
+        let q = assemble::<N>(opened.iter().map(|o| &o.columns), 8 * N, 8 * bytes);
         let u = &committed[0].u;
         assert!(u.iter().any(|byte| *byte != 0) && v.iter().any(|e| *e != Gf::ZERO));
         for position in 0..8 * bytes {

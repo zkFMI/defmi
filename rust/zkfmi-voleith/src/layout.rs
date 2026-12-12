@@ -5,6 +5,8 @@ use crate::ggm::DEPTH;
 
 pub(crate) struct Layout {
     limbs: usize,
+    /// Parties that each committed a correlation of their own: one for an ordinary proof.
+    provers: usize,
     /// Committed bits rounded up to a multiple of 64.
     pub witness_bits: usize,
 }
@@ -20,9 +22,10 @@ pub(crate) struct Parts<'a> {
 }
 
 impl Layout {
-    pub fn new(limbs: usize, committed: usize) -> Self {
+    pub fn new(limbs: usize, committed: usize, provers: usize) -> Self {
         Self {
             limbs,
+            provers,
             witness_bits: committed.div_ceil(64) * 64,
         }
     }
@@ -66,7 +69,7 @@ impl Layout {
             self.image(),
             self.witness_bytes(),
             self.seed(),
-            self.repetitions() * self.opening(),
+            self.provers * self.repetitions() * self.opening(),
             self.seed(),
         ]
     }
@@ -107,11 +110,20 @@ mod tests {
     fn proof_length_is_limbs_bytes_per_committed_bit_plus_a_constant() {
         for (limbs, constant) in [(2usize, 3_248usize), (3, 7_176), (4, 12_640)] {
             for committed in [0usize, 1, 64, 65, 1_000_000] {
-                let layout = Layout::new(limbs, committed);
+                let layout = Layout::new(limbs, committed, 1);
                 let rounded = committed.div_ceil(64) * 64;
                 assert_eq!(layout.proof_len(), limbs * rounded + constant);
                 assert!(layout.split(&vec![0u8; layout.proof_len()]).is_some());
                 assert!(layout.split(&vec![0u8; layout.proof_len() + 1]).is_none());
+                // Every further prover adds the openings of its own seed trees and nothing else.
+                let openings = layout.repetitions() * layout.opening();
+                assert_eq!(openings, [0, 0, 2_560, 5_760, 10_240][limbs]);
+                for provers in [2usize, 3, 7] {
+                    assert_eq!(
+                        Layout::new(limbs, committed, provers).proof_len(),
+                        layout.proof_len() + (provers - 1) * openings
+                    );
+                }
             }
         }
     }

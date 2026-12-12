@@ -17,25 +17,26 @@ use crate::circuit::Core;
 use crate::field::Gf;
 use crate::xof::{Domain, Xof};
 
-/// One random field element per constraint, in the order the circuit states them.
-struct Coefficients<const N: usize> {
+/// A stream of random field elements drawn from a challenge. For the gate check: one per
+/// constraint, in the order the circuit states them.
+pub(crate) struct Coefficients<const N: usize> {
     reader: Shake256Reader,
     buffer: Vec<u8>,
     at: usize,
 }
 
 impl<const N: usize> Coefficients<N> {
-    fn new(challenge: &[u8; 64]) -> Self {
+    pub fn new(domain: Domain, challenge: &[u8; 64]) -> Self {
         let buffer = vec![0u8; 8 * N * 512];
         let at = buffer.len();
         Self {
-            reader: Xof::new(Domain::Combination).absorb(challenge).reader(),
+            reader: Xof::new(domain).absorb(challenge).reader(),
             buffer,
             at,
         }
     }
 
-    fn next(&mut self) -> Gf<N> {
+    pub fn next(&mut self) -> Gf<N> {
         if self.at == self.buffer.len() {
             self.reader.read(&mut self.buffer);
             self.at = 0;
@@ -81,7 +82,7 @@ impl<'a, const N: usize> ProveCore<'a, N> {
             bits,
             tags,
             next: 0,
-            coefficients: Coefficients::new(challenge),
+            coefficients: Coefficients::new(Domain::Combination, challenge),
             constant: Gf::ZERO,
             linear: Gf::ZERO,
         }
@@ -160,7 +161,7 @@ impl<'a, const N: usize> VerifyCore<'a, N> {
             keys,
             delta,
             next: 0,
-            coefficients: Coefficients::new(challenge),
+            coefficients: Coefficients::new(Domain::Combination, challenge),
             products: Gf::ZERO,
             scaled: Gf::ZERO,
         }

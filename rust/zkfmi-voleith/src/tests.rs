@@ -6,15 +6,18 @@ use sha2::{Digest, Sha512};
 use crate::circuit::{Circuit, Core, Relation};
 use crate::gadgets::{arith, bytes, select, sha512::sha512};
 use crate::layout::Layout;
-use crate::{check, proof_len, prove_with_entropy, prover, shape, verify, Error, Level};
+use crate::{
+    check, joint_proof_len, proof_len, prove_with_entropy, prover, shape, verify, verify_joint,
+    Error, Level,
+};
 
 const LEVELS: [Level; 3] = [Level::L128, Level::L192, Level::L256];
 const ENTROPY: [u8; 64] = [0x5a; 64];
 
 /// "I know a message of `len` bytes with this SHA-512 digest."
-struct Preimage {
-    len: usize,
-    digest: [u8; 64],
+pub(crate) struct Preimage {
+    pub len: usize,
+    pub digest: [u8; 64],
 }
 
 impl Relation for Preimage {
@@ -29,22 +32,22 @@ impl Relation for Preimage {
     }
 }
 
-fn preimage(len: usize) -> (Preimage, Vec<u8>) {
+pub(crate) fn preimage(len: usize) -> (Preimage, Vec<u8>) {
     let message: Vec<u8> = (0..len).map(|i| (i * 131 + 17) as u8).collect();
     let digest = Sha512::digest(&message).into();
     (Preimage { len, digest }, message)
 }
 
 /// "I know x and y with x + y = total (no wrapping) and x at a hidden position of the table."
-struct Toy {
-    total: u128,
-    table: Vec<u8>,
+pub(crate) struct Toy {
+    pub total: u128,
+    pub table: Vec<u8>,
 }
 
-struct ToyWitness {
-    x: u64,
-    y: u64,
-    position: u8,
+pub(crate) struct ToyWitness {
+    pub x: u64,
+    pub y: u64,
+    pub position: u8,
 }
 
 impl Relation for Toy {
@@ -77,7 +80,7 @@ impl Relation for Toy {
     }
 }
 
-fn toy() -> (Toy, ToyWitness) {
+pub(crate) fn toy() -> (Toy, ToyWitness) {
     let x = 0xfedc_ba98_7654_3210u64;
     let y = 0x8000_0000_0000_0001u64;
     let mut table = Vec::new();
@@ -195,7 +198,7 @@ fn every_part_of_a_proof_is_checked() {
     for level in LEVELS {
         let proof = prove_with_entropy(level, &relation, &witness, &ENTROPY).unwrap();
         // Region boundaries of the layout, and a walk through the whole proof.
-        let layout = Layout::new(level.limbs(), shape(&relation).unwrap().committed());
+        let layout = Layout::new(level.limbs(), shape(&relation).unwrap().committed(), 1);
         let mut positions: Vec<usize> = (0..proof.len()).step_by(89).collect();
         let mut edge = 0;
         for size in [
@@ -292,7 +295,147 @@ fn forged<const N: usize>(relation: &Toy, witness: &ToyWitness, flip: Option<usi
     if let Some(index) = flip {
         bits[index / 8] ^= 1 << (index % 8);
     }
-    prover::prove_committed::<N, Toy>(relation, witness, size, bits, &ENTROPY).unwrap()
+    prover::prove_committed::<N, Toy>(relation, witness, size, bits, &ENTROPY, 1).unwrap()
+}
+
+/// A proof in the form that `provers` parties publish together, made by one process that
+/// holds all their secrets, from committed bits that may or may not satisfy the relation.
+fn joint(
+    level: Level,
+    relation: &Toy,
+    witness: &ToyWitness,
+    flip: Option<usize>,
+    provers: usize,
+) -> Vec<u8> {
+    let (size, mut bits, _) = prover::evaluate(relation, witness).unwrap();
+    if let Some(index) = flip {
+        bits[index / 8] ^= 1 << (index % 8);
+    }
+    let made = match level {
+        Level::L128 => {
+            prover::prove_committed::<2, Toy>(relation, witness, size, bits, &ENTROPY, provers)
+        }
+        Level::L192 => {
+            prover::prove_committed::<3, Toy>(relation, witness, size, bits, &ENTROPY, provers)
+        }
+        Level::L256 => {
+            prover::prove_committed::<4, Toy>(relation, witness, size, bits, &ENTROPY, provers)
+        }
+    };
+    made.unwrap()
+}
+
+#[test]
+fn a_joint_proof_verifies_for_its_number_of_provers_and_no_other() {
+    let (relation, witness) = toy();
+    for level in LEVELS {
+        let single = proof_len(level, &relation).unwrap();
+        let layout = Layout::new(level.limbs(), shape(&relation).unwrap().committed(), 1);
+        let openings = layout.repetitions() * layout.opening();
+        // One prover through this path is the ordinary proof, byte for byte.
+        assert_eq!(
+            joint(level, &relation, &witness, None, 1),
+            prove_with_entropy(level, &relation, &witness, &ENTROPY).unwrap()
+        );
+        for provers in [2usize, 3, 4] {
+            let proof = joint(level, &relation, &witness, None, provers);
+            assert_eq!(proof.len(), single + (provers - 1) * openings);
+            assert_eq!(
+                proof.len(),
+                joint_proof_len(level, provers, &relation).unwrap()
+            );
+            verify_joint(level, provers, &relation, &proof).unwrap();
+            for other in [1, provers - 1, provers + 1] {
+                if other != provers {
+                    assert!(
+                        matches!(
+                            verify_joint(level, other, &relation, &proof),
+                            Err(Error::Malformed { .. })
+                        ),
+                        "{level:?}: made by {provers}, verified for {other}"
+                    );
+                }
+            }
+        }
+        assert_eq!(verify_joint(level, 0, &relation, &[]), Err(Error::Rejected));
+        assert_eq!(joint_proof_len(level, 0, &relation), Err(Error::Rejected));
+    }
+}
+
+#[test]
+fn every_part_of_a_joint_proof_is_checked() {
+    let (relation, witness) = toy();
+    for (level, provers) in [(Level::L128, 2usize), (Level::L192, 3), (Level::L256, 2)] {
+        let proof = joint(level, &relation, &witness, None, provers);
+        let layout = Layout::new(level.limbs(), shape(&relation).unwrap().committed(), 1);
+        let openings = layout.repetitions() * layout.opening();
+        let first_opening = proof.len() - layout.seed() - provers * openings;
+        let mut positions: Vec<usize> = (0..proof.len()).step_by(97).collect();
+        // Both ends of every prover's openings, and every seed and leaf commitment of the
+        // last prover's first and last tree.
+        for prover in 0..provers {
+            let start = first_opening + prover * openings;
+            positions.extend([start, start + openings - 1]);
+        }
+        let last = first_opening + (provers - 1) * openings;
+        positions.extend((last..last + layout.opening()).step_by(layout.seed()));
+        positions.extend((last + openings - layout.opening()..last + openings).step_by(7));
+        for position in positions {
+            for bit in [0, 7] {
+                let mut altered = proof.clone();
+                altered[position] ^= 1 << bit;
+                assert_eq!(
+                    verify_joint(level, provers, &relation, &altered),
+                    Err(Error::Rejected),
+                    "{level:?}: byte {position} bit {bit}"
+                );
+            }
+        }
+        // The openings of two provers are not interchangeable.
+        let mut swapped = proof.clone();
+        let (a, b) = swapped[first_opening..].split_at_mut(openings);
+        a.swap_with_slice(&mut b[..openings]);
+        assert_eq!(
+            verify_joint(level, provers, &relation, &swapped),
+            Err(Error::Rejected),
+            "{level:?}: swapped openings"
+        );
+    }
+}
+
+#[test]
+fn joint_proofs_of_false_statements_do_not_verify() {
+    let (relation, honest) = toy();
+    let size = shape(&relation).unwrap();
+    let wrong_sum = ToyWitness {
+        y: honest.y + 1,
+        ..toy().1
+    };
+    let wrong_entry = ToyWitness {
+        position: 2,
+        ..toy().1
+    };
+    for (level, provers) in [(Level::L128, 3usize), (Level::L192, 2), (Level::L192, 3)] {
+        let refused = |proof: Vec<u8>, what: &str| {
+            assert_eq!(
+                verify_joint(level, provers, &relation, &proof),
+                Err(Error::Rejected),
+                "{level:?}, {provers} provers: {what}"
+            );
+        };
+        refused(joint(level, &relation, &wrong_sum, None, provers), "sum");
+        refused(
+            joint(level, &relation, &wrong_entry, None, provers),
+            "entry",
+        );
+        let step = if level == Level::L192 { 1 } else { 23 };
+        for index in (0..size.committed()).step_by(step) {
+            refused(
+                joint(level, &relation, &honest, Some(index), provers),
+                &format!("bit {index}"),
+            );
+        }
+    }
 }
 
 #[test]
@@ -364,4 +507,27 @@ fn sha512_preimage_round_trips() {
     };
     other.digest[0] ^= 1;
     assert_eq!(verify(Level::L192, &other, &proof), Err(Error::Rejected));
+}
+
+/// Proof bytes for fixed inputs, as commit 83f307d produced them. A change here is a change
+/// of the proof format or of the transcript, wanted or not.
+const PINNED: [&str; 4] = [
+    "3df21c888076edfabdf16241493cc272",
+    "a95396fca7373522aa9c80fcdabd0ebc",
+    "256a7c10a22143a3e860270b6f700afb",
+    "f73b16846ca2181c5bc0689b6f3da62c",
+];
+
+#[test]
+fn single_prover_proofs_are_pinned() {
+    let (toy_relation, toy_witness) = toy();
+    let (hash_relation, message) = preimage(200);
+    let mut digests: Vec<String> = LEVELS
+        .iter()
+        .map(|level| prove_with_entropy(*level, &toy_relation, &toy_witness, &ENTROPY).unwrap())
+        .map(|proof| hex::encode(&Sha512::digest(&proof)[..16]))
+        .collect();
+    let proof = prove_with_entropy(Level::L192, &hash_relation, &message, &ENTROPY).unwrap();
+    digests.push(hex::encode(&Sha512::digest(&proof)[..16]));
+    assert_eq!(digests, PINNED);
 }
