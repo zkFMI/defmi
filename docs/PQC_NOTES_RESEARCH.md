@@ -304,8 +304,9 @@ proofs and the acceptance described above come from the single-prover system.
 
 ## Verification
 
-Build and test only on the authorized remote Linux host, through the configured
-OmenX-to-SoftBank route. The focused deterministic gate is:
+Build and test only on the authorized remote Linux host. As of 2026-12-12 that
+is `omenx_ubuntu_zerotier`: the SoftBank host that the `Makefile` still names
+as its default no longer exists. The focused deterministic gate is:
 
 ```sh
 cargo test --locked --release -j8 -p zkfmi-voleith
@@ -317,7 +318,7 @@ cargo clippy --locked --release -j8 -p defmi --features pqc-notes-research --lib
 
 The code of December 2026 (`zkfmi-voleith`, `pqc_notes::proof`,
 `research_pqc_notes`, `pqc-notes-acceptance`) did not follow that rule while it
-was written. Neither approved host could be reached on the morning of
+was written. The remote host could not be reached on the morning of
 2026-12-12, so it was built and tested on a macOS/arm64 laptop, and the
 five-validator acceptance above ran there. Later that day the gate ran through
 `make remote-test` on `omenx_ubuntu_zerotier`, at commit `8119e26` for the
@@ -342,7 +343,6 @@ TLS build receipt, and the `defmi` crate does not build. Without the variable
 the dependency builds without the native engine, which none of these tests use.
 Not run on Linux: clippy for `defmi-avalanche-vm`, which has ten findings in
 files this work did not touch, and the five-validator acceptance.
-`softbank-l40s` could not be reached.
 
 The tests use actual generated hybrid recipient keys and authenticated
 envelopes. They exercise recovery and wrong recipient/context/policy,
