@@ -6,11 +6,9 @@ use std::time::Instant;
 
 use defmi::facility::QuorumAuthorizer;
 use defmi::governance::{public_development_keys_for_policy, GovernanceSigner};
-use defmi::pqc_notes::proof::{
-    self, draft_issue, draft_transfer, Basis, Draft, IssuanceTerms, Recipient, SpentNote, Window,
-};
+use defmi::pqc_notes::proof::{self, Basis, IssuanceTerms, Recipient, SpentNote, Window};
 use defmi::pqc_notes::{
-    delivery_context, Digest512, NoteOpening, PqcNote, SpendingKey, TransitionStatement,
+    delivery_context, Digest512, NoteOpening, SpendingKey, TransitionStatement,
 };
 use rand_core::{OsRng, RngCore};
 use serde_json::json;
@@ -63,19 +61,8 @@ impl Party {
 
     /// Reads a note of the ledger as a wallet does: from the query a node answers.
     fn read(&self, chain: &Chain, position: u64) -> NoteOpening {
-        let reply = chain
-            .ledger()
-            .query(
-                "defmivm.listResearchPqcNotes",
-                &json!({"start": position, "count": 1}),
-            )
-            .unwrap();
-        let entry = &reply["notes"][0];
-        let note: PqcNote = field(entry, "note").unwrap();
-        let operation_id: Digest512 = field(entry, "operationId").unwrap();
-        let output: u32 = field(entry, "output").unwrap();
-        let context = delivery_context(&policy(), &operation_id, output).unwrap();
-        note.open(&policy(), &self.delivery, &self.key, &context)
+        chain.list(position..position + 1)[0]
+            .open(&policy(), &self.delivery, &self.key)
             .unwrap()
     }
 }
@@ -176,34 +163,26 @@ impl Chain {
         self.run(&request, &proof)
     }
 
+    /// The notes at `run`, as a node lists them.
+    fn list(&self, run: std::ops::Range<u64>) -> Vec<ListedNote> {
+        let reply = self
+            .ledger()
+            .query(
+                "defmivm.listResearchPqcNotes",
+                &json!({"start": run.start, "count": run.end - run.start}),
+            )
+            .unwrap();
+        field(&reply, "notes").unwrap()
+    }
+
     fn issuance(&self, amount: u64, to: &[(u64, &Party)]) -> (TransitionRequest, Vec<u8>) {
         let terms = IssuanceTerms {
             asset_id: GOLD,
             amount,
         };
-        let payees: Vec<_> = to
-            .iter()
-            .map(|(value, party)| (*value, party.payee()))
-            .collect();
-        let payees: Vec<_> = payees
-            .iter()
-            .map(|(value, payee)| (*value, payee))
-            .collect();
-        let draft = draft_issue(
-            &policy(),
-            self.root(),
-            fresh_id(),
-            &terms,
-            &payees,
-            &mut OsRng,
-        )
-        .unwrap();
-        let outputs: Vec<_> = draft.outputs.iter().collect();
-        let proof = proof::prove(&draft.statement, Basis::Issue(&terms), &[], &outputs).unwrap();
-        (
-            TransitionRequest::new(draft.statement, BasisRequest::Issue { terms }, &proof),
-            proof,
-        )
+        let payees: Vec<_> = to.iter().map(|(_, party)| party.payee()).collect();
+        let outputs: Vec<_> = to.iter().map(|(value, _)| *value).zip(&payees).collect();
+        prove_issue(&policy(), self.root(), terms, &outputs, &mut OsRng).unwrap()
     }
 
     /// A transfer of the notes at `positions`, all owned by `from`, hidden among the notes
@@ -214,7 +193,7 @@ impl Chain {
         positions: &[u64],
         window: std::ops::Range<u64>,
         to: &[(u64, &Party)],
-    ) -> (TransitionRequest, Vec<u8>, Draft) {
+    ) -> (TransitionRequest, Vec<u8>) {
         let held: Vec<_> = positions.iter().map(|p| from.read(self, *p)).collect();
         let inputs: Vec<_> = held
             .iter()
@@ -225,56 +204,17 @@ impl Chain {
                 position: *position,
             })
             .collect();
-        let count = (window.end - window.start) as usize;
-        let listed = Window {
-            start: window.start,
-            commitments: self
-                .ledger()
-                .notes(window.start, count)
-                .unwrap()
-                .iter()
-                .map(|note| note.commitment)
-                .collect(),
-        };
-        let payees: Vec<_> = to
-            .iter()
-            .map(|(value, party)| (*value, party.payee()))
-            .collect();
-        let payees: Vec<_> = payees
-            .iter()
-            .map(|(value, payee)| (*value, payee))
-            .collect();
-        let draft = draft_transfer(
+        let payees: Vec<_> = to.iter().map(|(_, party)| party.payee()).collect();
+        let outputs: Vec<_> = to.iter().map(|(value, _)| *value).zip(&payees).collect();
+        prove_transfer(
             &policy(),
             self.root(),
-            fresh_id(),
-            &listed,
-            &inputs,
-            &payees,
-            &mut OsRng,
-        )
-        .unwrap();
-        let outputs: Vec<_> = draft.outputs.iter().collect();
-        let basis = BasisRequest::Transfer {
-            window_start: window.start,
-            window_notes: count as u32,
-        };
-        let proof = proof::prove(
-            &draft.statement,
-            Basis::Transfer(&listed),
+            &self.list(window),
             &inputs,
             &outputs,
+            &mut OsRng,
         )
-        .unwrap_or_else(|_| vec![0x5a; self.proof_len(&draft, &listed)]);
-        (
-            TransitionRequest::new(draft.statement.clone(), basis, &proof),
-            proof,
-            draft,
-        )
-    }
-
-    fn proof_len(&self, draft: &Draft, listed: &Window) -> usize {
-        proof::proof_len(&draft.statement, Basis::Transfer(listed)).unwrap()
+        .unwrap()
     }
 }
 
@@ -329,7 +269,7 @@ fn notes_are_issued_transferred_and_spent_once() {
     assert_eq!(chain.ledger().issued(&GOLD), 109);
 
     // Alice pays Carol 64 out of her two notes, hidden among all three.
-    let (request, proof, _) = chain.transfer(&alice, &[0, 1], 0..3, &[(64, &carol), (36, &alice)]);
+    let (request, proof) = chain.transfer(&alice, &[0, 1], 0..3, &[(64, &carol), (36, &alice)]);
     let spent = request.statement.nullifiers.clone();
     assert!(spent.iter().all(|n| !chain.ledger().is_spent(n)));
     chain.run(&request, &proof).unwrap();
@@ -349,13 +289,13 @@ fn notes_are_issued_transferred_and_spent_once() {
     // start at the first note.
     assert_eq!(carol.read(&chain, 3).value(), 64);
     assert_eq!(alice.read(&chain, 4).value(), 36);
-    let (request, proof, _) = chain.transfer(&carol, &[3], 2..5, &[(64, &bob)]);
+    let (request, proof) = chain.transfer(&carol, &[3], 2..5, &[(64, &bob)]);
     chain.run(&request, &proof).unwrap();
     assert_eq!(bob.read(&chain, 5).value(), 64);
     assert_eq!(bob.read(&chain, 2).value(), 9);
 
     // What was spent cannot be spent again, by a proof that is otherwise perfectly valid.
-    let (again, proof, _) = chain.transfer(&carol, &[3], 2..5, &[(64, &carol)]);
+    let (again, proof) = chain.transfer(&carol, &[3], 2..5, &[(64, &carol)]);
     proof::verify(
         &again.statement,
         Basis::Transfer(&Window {
@@ -414,7 +354,7 @@ fn a_transition_is_refused_unless_every_part_holds() {
     chain.issue(100, &[(70, &alice), (30, &alice)]).unwrap();
     chain.issue(9, &[(9, &bob)]).unwrap();
     let base = chain.clone();
-    let (request, proof, draft) = chain.transfer(&alice, &[0], 0..3, &[(70, &bob)]);
+    let (request, proof) = chain.transfer(&alice, &[0], 0..3, &[(70, &bob)]);
     let operation_id = request.statement.operation_id;
 
     // Begin: the statement, its window and its proof length must be the ledger's own.
@@ -513,7 +453,7 @@ fn a_transition_is_refused_unless_every_part_holds() {
     refused(chain.submit(Action::Chunk(chunk(last))), "out of order");
 
     // While it is pending, what it will write is reserved.
-    let (rival, _, _) = chain.transfer(&alice, &[0], 0..3, &[(70, &alice)]);
+    let (rival, _) = chain.transfer(&alice, &[0], 0..3, &[(70, &alice)]);
     refused(
         chain.submit(Action::begin(rival.clone())),
         "already spent or reserved",
@@ -535,7 +475,6 @@ fn a_transition_is_refused_unless_every_part_holds() {
         chain.submit(Action::begin(replayed.clone())),
         "already begun",
     );
-    drop(draft);
 }
 
 #[test]
@@ -546,7 +485,7 @@ fn a_proof_that_does_not_verify_changes_nothing_and_can_be_abandoned() {
     let before = chain.holdings();
 
     // One changed bit in an honest proof.
-    let (request, proof, _) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
+    let (request, proof) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
     let mut damaged = proof.clone();
     damaged[proof.len() / 2] ^= 1;
     let altered = TransitionRequest::new(request.statement.clone(), request.basis, &damaged);
@@ -591,15 +530,45 @@ fn a_proof_that_does_not_verify_changes_nothing_and_can_be_abandoned() {
         .apply(&reordered, &chain.authorizer, TIME)
         .is_err());
 
-    // A transfer that creates more than it spends: no proof exists, so the best a cheat
-    // can upload is a proof of something else of the same size.
-    let (honest, honest_proof, _) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
-    let (inflated, filler, _) = chain.transfer(&alice, &[0], 0..1, &[(101, &bob)]);
-    assert_eq!(
-        filler,
-        vec![0x5a; honest_proof.len()],
-        "nothing proves an inflation"
+    // A transfer that creates more than it spends. The prover refuses it. What its
+    // algorithm computes without that refusal is a whole proof of the right length, which
+    // uploads like any other and is refused at commit.
+    let (honest, honest_proof) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
+    let (held, listed, payee) = (alice.read(&chain, 0), chain.list(0..1), bob.payee());
+    let spent = [SpentNote {
+        opening: &held,
+        spending_key: &alice.key,
+        position: 0,
+    }];
+    let more = [(101, &payee)];
+    refused(
+        prove_transfer(&policy(), chain.root(), &listed, &spent, &more, &mut OsRng).map(drop),
+        "does not satisfy the relation",
     );
+    let (inflated, forged) =
+        prove_transfer_unchecked(&policy(), chain.root(), &listed, &spent, &more, &mut OsRng)
+            .unwrap();
+    assert_eq!(forged.len() as u64, honest.proof_len);
+    let operation_id = inflated.statement.operation_id;
+    chain.run(&inflated, &forged).unwrap_err();
+    refused(
+        chain.submit(Action::Commit(operation_id)),
+        "does not verify",
+    );
+    chain.submit(Action::Abort(operation_id)).unwrap();
+    assert!(chain.holdings() == before);
+
+    // A proof that does verify, of another statement, is no better: the honest proof of
+    // 100 into 100, uploaded for 100 into 101.
+    let window = Window {
+        start: 0,
+        commitments: listed.iter().map(|n| n.note.commitment).collect(),
+    };
+    proof::verify(&honest.statement, Basis::Transfer(&window), &honest_proof)
+        .expect("the borrowed proof is a valid proof of its own statement");
+    let (inflated, _) =
+        prove_transfer_unchecked(&policy(), chain.root(), &listed, &spent, &more, &mut OsRng)
+            .unwrap();
     let borrowed =
         TransitionRequest::new(inflated.statement.clone(), inflated.basis, &honest_proof);
     let operation_id = borrowed.statement.operation_id;
@@ -612,23 +581,19 @@ fn a_proof_that_does_not_verify_changes_nothing_and_can_be_abandoned() {
     assert!(chain.holdings() == before);
 
     // An issuance of more than its terms fares the same.
-    let (issue, issue_proof) = chain.issuance(50, &[(50, &bob)]);
-    let BasisRequest::Issue { terms } = issue.basis else {
-        unreachable!()
+    let terms = || IssuanceTerms {
+        asset_id: GOLD,
+        amount: 50,
     };
-    let payee = bob.payee();
-    let greedy = draft_issue(
-        &policy(),
-        chain.root(),
-        fresh_id(),
-        &terms,
-        &[(51, &payee)],
-        &mut OsRng,
-    )
-    .unwrap();
-    let greedy = TransitionRequest::new(greedy.statement, issue.basis, &issue_proof);
+    let greedy = [(51, &payee)];
+    refused(
+        prove_issue(&policy(), chain.root(), terms(), &greedy, &mut OsRng).map(drop),
+        "does not satisfy the relation",
+    );
+    let (greedy, forged) =
+        prove_issue_unchecked(&policy(), chain.root(), terms(), &greedy, &mut OsRng).unwrap();
     let operation_id = greedy.statement.operation_id;
-    chain.run(&greedy, &issue_proof).unwrap_err();
+    chain.run(&greedy, &forged).unwrap_err();
     refused(
         chain.submit(Action::Commit(operation_id)),
         "does not verify",
@@ -642,7 +607,7 @@ fn a_proof_that_does_not_verify_changes_nothing_and_can_be_abandoned() {
         chain.submit(Action::begin(honest.clone())),
         "another parent",
     );
-    let (request, proof, _) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
+    let (request, proof) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
     chain.run(&request, &proof).unwrap();
     assert_eq!(bob.read(&chain, 1).value(), 100);
 }

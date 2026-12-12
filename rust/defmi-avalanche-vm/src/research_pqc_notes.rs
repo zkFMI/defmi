@@ -29,12 +29,16 @@ use sha2::{Digest, Sha256, Sha512};
 
 use crate::{execution::authorize, state::State};
 
+mod client;
 mod ledger;
 mod query;
 #[cfg(test)]
 mod tests;
 mod wire;
 
+pub use client::{
+    prove_issue, prove_issue_unchecked, prove_transfer, prove_transfer_unchecked, ListedNote,
+};
 pub use ledger::{NoteReceipt, ResearchPqcNotesState};
 pub use query::QUERY_METHODS;
 pub use wire::{Action, BasisRequest, OperationRef, ProofChunk, TransitionRequest};

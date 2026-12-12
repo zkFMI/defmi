@@ -58,7 +58,9 @@ which is what the published analysis asks of them; their collision probabilities
 - round trips at all three levels; one flipped bit in every region of a proof is refused;
   a proof does not verify for another statement or level;
 - proofs produced from committed bits that do not satisfy the relation are refused: failed
-  assertions, and every single committed bit flipped in turn.
+  assertions, and every single committed bit flipped in turn. `prove_unchecked` runs the
+  prover without its own witness check, so that a relation built on this crate can show
+  the same of its own false statements.
 
 ## What has not been checked
 

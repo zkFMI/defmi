@@ -241,6 +241,35 @@ pub fn prove(
     inputs: &[SpentNote<'_>],
     outputs: &[&NoteOpening],
 ) -> Result<Vec<u8>, String> {
+    prove_by(zkfmi_voleith::prove, statement, basis, inputs, outputs)
+}
+
+/// As [`prove`], without the prover's own check that the witness satisfies the relation.
+/// For a false statement this returns a proof of the right length that [`verify`] must
+/// refuse. Tests and acceptance runs use it to show that the verifier refuses what the
+/// prover refuses; it gives a dishonest prover nothing it could not compute itself.
+pub fn prove_unchecked(
+    statement: &TransitionStatement,
+    basis: Basis<'_>,
+    inputs: &[SpentNote<'_>],
+    outputs: &[&NoteOpening],
+) -> Result<Vec<u8>, String> {
+    prove_by(
+        zkfmi_voleith::prove_unchecked,
+        statement,
+        basis,
+        inputs,
+        outputs,
+    )
+}
+
+fn prove_by<'w>(
+    prover: fn(Level, &NoteRelation<'w>, &Witness<'w>) -> Result<Vec<u8>, zkfmi_voleith::Error>,
+    statement: &TransitionStatement,
+    basis: Basis<'_>,
+    inputs: &'w [SpentNote<'w>],
+    outputs: &'w [&'w NoteOpening],
+) -> Result<Vec<u8>, String> {
     let relation = NoteRelation::new(statement, basis)?;
     if inputs.len() != statement.nullifiers.len() || outputs.len() != statement.outputs.len() {
         return Err("PQC note witness does not match the statement's inputs and outputs".into());
@@ -257,7 +286,7 @@ pub fn prove(
         offsets,
         outputs,
     };
-    zkfmi_voleith::prove(LEVEL, &relation, &witness).map_err(refusal)
+    prover(LEVEL, &relation, &witness).map_err(refusal)
 }
 
 /// Accepts the transition only if `proof` shows the relation for exactly this statement.

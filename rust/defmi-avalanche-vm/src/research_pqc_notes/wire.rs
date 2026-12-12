@@ -22,7 +22,12 @@ const ABORT_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:ABORT:v1";
 
 /// What a transition is proved against, as a transaction names it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum BasisRequest {
     Issue {
         terms: IssuanceTerms,

@@ -129,14 +129,40 @@ fn altered(opening: &NoteOpening, offset: usize) -> NoteOpening {
     NoteOpening::from_private_bytes(bytes).unwrap()
 }
 
-fn assert_refused(result: Result<Vec<u8>, String>, why: &str) {
-    match result {
+/// A false statement. The prover refuses to prove it, and what its algorithm computes when
+/// that refusal is skipped is a proof of the right length that the verifier refuses.
+fn assert_unprovable(
+    statement: &TransitionStatement,
+    basis: Basis<'_>,
+    inputs: &[SpentNote<'_>],
+    outputs: &[&NoteOpening],
+    why: &str,
+) {
+    match prove(statement, basis, inputs, outputs) {
         Ok(_) => panic!("{why}: a proof was produced"),
         Err(error) => assert!(
             error.contains("does not satisfy the relation"),
             "{why}: {error}"
         ),
     }
+    let forged = prove_unchecked(statement, basis, inputs, outputs).unwrap();
+    assert_eq!(forged.len(), proof_len(statement, basis).unwrap(), "{why}");
+    match verify(statement, basis, &forged) {
+        Ok(()) => panic!("{why}: the verifier accepted a proof of it"),
+        Err(error) => assert!(error.contains("does not verify"), "{why}: {error}"),
+    }
+}
+
+/// A true statement proved without the prover's own check verifies: the unchecked prover
+/// is the same prover, so what `assert_unprovable` sees refused is the statement.
+fn assert_unchecked_prover_is_the_prover(
+    statement: &TransitionStatement,
+    basis: Basis<'_>,
+    inputs: &[SpentNote<'_>],
+    outputs: &[&NoteOpening],
+) {
+    let proof = prove_unchecked(statement, basis, inputs, outputs).unwrap();
+    verify(statement, basis, &proof).unwrap();
 }
 
 /// The first and last byte of each field of an opening.
@@ -232,7 +258,7 @@ fn issuance_cannot_create_more_or_another_asset() {
         ),
     ] {
         let statement = issuance(&terms, &[&a, &b], &alice);
-        assert_refused(prove(&statement, Basis::Issue(&terms), &[], &[&a, &b]), why);
+        assert_unprovable(&statement, Basis::Issue(&terms), &[], &[&a, &b], why);
     }
 
     // Values near the top of the range are added exactly, not modulo 2^64.
@@ -242,8 +268,11 @@ fn issuance_cannot_create_more_or_another_asset() {
         amount: u64::MAX,
     };
     let statement = issuance(&wrapped, &[&big, &one], &alice);
-    assert_refused(
-        prove(&statement, Basis::Issue(&wrapped), &[], &[&big, &one]),
+    assert_unprovable(
+        &statement,
+        Basis::Issue(&wrapped),
+        &[],
+        &[&big, &one],
         "2^64 - 1 plus 1 is not 2^64 - 1",
     );
 
@@ -267,12 +296,16 @@ fn issuance_cannot_create_more_or_another_asset() {
     };
     let statement = issuance(&terms, &[&a, &b], &alice);
     let basis = Basis::Issue(&terms);
-    assert_refused(prove(&statement, basis, &[], &[&b, &a]), "outputs swapped");
+    assert_unchecked_prover_is_the_prover(&statement, basis, &[], &[&a, &b]);
+    assert_unprovable(&statement, basis, &[], &[&b, &a], "outputs swapped");
     assert!(prove(&statement, basis, &[], &[&a]).is_err());
     assert!(prove(&statement, basis, &[], &[&a, &b, &b]).is_err());
     for offset in VALUE_SALT_SECRET.into_iter().chain(OWNER) {
-        assert_refused(
-            prove(&statement, basis, &[], &[&altered(&a, offset), &b]),
+        assert_unprovable(
+            &statement,
+            basis,
+            &[],
+            &[&altered(&a, offset), &b],
             &format!("output byte {offset} changed"),
         );
     }
@@ -367,16 +400,20 @@ fn transfer_needs_the_owner_the_listed_note_and_equal_value() {
     let attempt = |inputs: &[SpentNote<'_>]| prove(&statement, basis, inputs, &[&paid]);
     verify(&statement, basis, &attempt(&honest).unwrap()).unwrap();
 
-    assert_refused(
-        attempt(&[input(&mine, &bob.key, 9)]),
+    assert_unchecked_prover_is_the_prover(&statement, basis, &honest, &[&paid]);
+    let unprovable = |inputs: &[SpentNote<'_>], why: &str| {
+        assert_unprovable(&statement, basis, inputs, &[&paid], why)
+    };
+    unprovable(
+        &[input(&mine, &bob.key, 9)],
         "a key that does not own the note",
     );
-    assert_refused(
-        attempt(&[input(&mine, &alice.key, 8)]),
+    unprovable(
+        &[input(&mine, &alice.key, 8)],
         "another position of the window",
     );
-    assert_refused(
-        attempt(&[input(&mine, &alice.key, 10)]),
+    unprovable(
+        &[input(&mine, &alice.key, 10)],
         "another position of the window",
     );
     for outside in [7, 11, u64::MAX] {
@@ -386,14 +423,17 @@ fn transfer_needs_the_owner_the_listed_note_and_equal_value() {
     }
     for offset in ASSET.into_iter().chain(VALUE_SALT_SECRET) {
         let changed = altered(&mine, offset);
-        assert_refused(
-            attempt(&[input(&changed, &alice.key, 9)]),
+        unprovable(
+            &[input(&changed, &alice.key, 9)],
             &format!("input byte {offset} changed"),
         );
     }
     for offset in VALUE_SALT_SECRET.into_iter().chain(OWNER) {
-        assert_refused(
-            prove(&statement, basis, &honest, &[&altered(&paid, offset)]),
+        assert_unprovable(
+            &statement,
+            basis,
+            &honest,
+            &[&altered(&paid, offset)],
             &format!("output byte {offset} changed"),
         );
     }
@@ -419,13 +459,11 @@ fn transfer_needs_the_owner_the_listed_note_and_equal_value() {
         &carol,
     );
     for position in 8..11 {
-        assert_refused(
-            prove(
-                &forged,
-                basis,
-                &[input(&unlisted, &alice.key, position)],
-                &[&paid],
-            ),
+        assert_unprovable(
+            &forged,
+            basis,
+            &[input(&unlisted, &alice.key, position)],
+            &[&paid],
             "the spent note is not listed",
         );
     }
@@ -446,7 +484,7 @@ fn transfer_needs_the_owner_the_listed_note_and_equal_value() {
     ] {
         let outputs: Vec<_> = outputs.iter().collect();
         let statement = transfer(&listed, &honest, &outputs, &carol);
-        assert_refused(prove(&statement, basis, &honest, &outputs), why);
+        assert_unprovable(&statement, basis, &honest, &outputs, why);
     }
 
     // A note has one nullifier, whatever it is spent into.

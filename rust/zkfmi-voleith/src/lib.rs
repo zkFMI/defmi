@@ -113,11 +113,35 @@ pub fn prove<R: Relation>(
     relation: &R,
     witness: &R::Witness,
 ) -> Result<Vec<u8>, Error> {
+    let entropy = fresh_entropy()?;
+    prove_with_entropy(level, relation, witness, &entropy)
+}
+
+/// Runs the prover on a witness without asking whether it satisfies the relation.
+///
+/// For a witness that does not, what this returns must be refused by [`verify`], and this
+/// is the function to test that with. It hands a dishonest prover nothing: the check that
+/// [`prove`] makes only spares an honest one a proof that will be refused.
+pub fn prove_unchecked<R: Relation>(
+    level: Level,
+    relation: &R,
+    witness: &R::Witness,
+) -> Result<Vec<u8>, Error> {
+    let entropy = fresh_entropy()?;
+    let (shape, bits, _) = prover::evaluate(relation, witness)?;
+    match level {
+        Level::L128 => prover::prove_committed::<2, R>(relation, witness, shape, bits, &entropy),
+        Level::L192 => prover::prove_committed::<3, R>(relation, witness, shape, bits, &entropy),
+        Level::L256 => prover::prove_committed::<4, R>(relation, witness, shape, bits, &entropy),
+    }
+}
+
+fn fresh_entropy() -> Result<Zeroizing<[u8; 64]>, Error> {
     let mut entropy = Zeroizing::new([0u8; 64]);
     OsRng
         .try_fill_bytes(&mut *entropy)
         .map_err(|_| Error::Entropy)?;
-    prove_with_entropy(level, relation, witness, &entropy)
+    Ok(entropy)
 }
 
 /// As [`prove`], with the caller's 64 bytes in place of the operating system's. The bytes

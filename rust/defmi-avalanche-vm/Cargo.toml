@@ -51,3 +51,8 @@ path = "src/main.rs"
 name = "cocode-canonical-acceptance"
 path = "src/bin/cocode-canonical-acceptance.rs"
 required-features = ["research-cocode"]
+
+[[bin]]
+name = "pqc-notes-acceptance"
+path = "src/bin/pqc-notes-acceptance/main.rs"
+required-features = ["research-pqc-notes"]

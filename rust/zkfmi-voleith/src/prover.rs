@@ -39,8 +39,8 @@ pub(crate) fn prove<const N: usize, R: Relation>(
 }
 
 /// Proves from committed bits that are taken as given. `prove` only reaches this with bits
-/// that satisfy the relation; tests also call it with bits that do not, to show that the
-/// verifier refuses the result.
+/// that satisfy the relation; `prove_unchecked` and the tests also call it with bits that
+/// do not, to show that the verifier refuses the result.
 pub(crate) fn prove_committed<const N: usize, R: Relation>(
     relation: &R,
     witness: &R::Witness,

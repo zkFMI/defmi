@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use defmi::pqc_notes::Digest512;
 use serde_json::{json, Value};
 
-use super::{field, ResearchPqcNotesState};
+use super::{field, ListedNote, ResearchPqcNotesState};
 
 /// Notes or nullifiers one query answers, so that a reply stays under a megabyte.
 const MAX_QUERY_NOTES: usize = 128;
@@ -18,7 +18,7 @@ pub const QUERY_METHODS: [&str; 4] = [
 
 impl ResearchPqcNotesState {
     /// Answers the read-only queries of this ledger from an accepted state.
-    pub(crate) fn query(&self, method: &str, params: &Value) -> Result<Value, String> {
+    pub fn query(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             "defmivm.researchPqcNoteLedger" => Ok(json!({
                 "sequence": self.sequence,
@@ -45,20 +45,21 @@ impl ResearchPqcNotesState {
                     .iter()
                     .map(|(operation_id, receipt)| (receipt.first_output, operation_id))
                     .collect();
+                let listed = notes.into_iter().zip(start..).map(|(note, position)| {
+                    let (first, operation_id) = origins
+                        .range(..=position)
+                        .next_back()
+                        .expect("validated receipts account for every note");
+                    ListedNote {
+                        position,
+                        operation_id: **operation_id,
+                        output: (position - first) as u32,
+                        note: note.clone(),
+                    }
+                });
                 Ok(json!({
                     "noteCount": self.note_count(),
-                    "notes": notes.iter().zip(start..).map(|(note, position)| {
-                        let (first, operation_id) = origins
-                            .range(..=position)
-                            .next_back()
-                            .expect("validated receipts account for every note");
-                        json!({
-                            "position": position,
-                            "operationId": operation_id,
-                            "output": position - first,
-                            "note": note,
-                        })
-                    }).collect::<Vec<_>>(),
+                    "notes": listed.collect::<Vec<_>>(),
                 }))
             }
             "defmivm.researchPqcNullifiers" => {
