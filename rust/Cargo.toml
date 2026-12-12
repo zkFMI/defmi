@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["defmi","defmi-avalanche-vm","zkpi-defmi-sdk","defmi-harness"]
+members = ["defmi","defmi-avalanche-vm","zkpi-defmi-sdk","defmi-harness","zkfmi-voleith"]
 
 [workspace.package]
 version = "0.1.0"
@@ -52,3 +52,14 @@ qomm-audit = { git = "https://github.com/zkFMI/zkpi.git", rev = "ec0e4f67c632b0c
 defmi = { path = "defmi" }
 zkpi-defmi-sdk = { path = "zkpi-defmi-sdk" }
 defmi-avalanche-vm = { path = "defmi-avalanche-vm" }
+
+# The hash-only proof system is unusable unoptimized: one note transfer expands about a
+# gigabyte of SHAKE256 output. Tests therefore build it and its hash function optimized.
+[profile.dev.package.zkfmi-voleith]
+opt-level = 3
+
+[profile.dev.package."keccak@0.1.6"]
+opt-level = 3
+
+[profile.dev.package."sha3@0.10.9"]
+opt-level = 3

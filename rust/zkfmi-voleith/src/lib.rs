@@ -1,0 +1,144 @@
+//! Zero-knowledge proofs for Boolean circuits whose only assumption is a hash function.
+//!
+//! The construction is VOLE-in-the-head (Baum et al., CRYPTO 2023) with the QuickSilver
+//! gate check (Yang et al., CCS 2021), the same skeleton as the FAEST signature scheme, over
+//! GF(2) with tags in GF(2^lambda). Seed expansion, commitments and all challenges are
+//! SHAKE256. A proof costs `lambda / 64` bytes per committed bit (secret input or
+//! multiplication gate) plus a constant of a few kilobytes.
+//!
+//! This is research code. See README.md for what has and has not been checked.
+
+#![forbid(unsafe_code)]
+
+pub mod circuit;
+pub mod gadgets;
+
+mod consistency;
+mod field;
+mod ggm;
+mod layout;
+mod prover;
+mod quicksilver;
+mod transcript;
+mod verifier;
+mod vole;
+mod xof;
+
+#[cfg(test)]
+mod tests;
+
+pub use circuit::{Bit, Circuit, Core, Relation, Shape};
+
+use rand_core::{OsRng, RngCore};
+use zeroize::Zeroizing;
+
+/// Security parameter: the size of the tag field and of every seed, in bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    L128,
+    L192,
+    L256,
+}
+
+impl Level {
+    pub const fn bits(self) -> usize {
+        64 * self.limbs()
+    }
+
+    const fn limbs(self) -> usize {
+        match self {
+            Level::L128 => 2,
+            Level::L192 => 3,
+            Level::L256 => 4,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The relation asked for a secret bit the witness did not supply.
+    MissingWitness,
+    /// The witness does not satisfy the relation; no proof was produced.
+    Unsatisfied,
+    /// The operating system returned no randomness.
+    Entropy,
+    /// The relation built a different circuit on a second pass.
+    Inconsistent,
+    /// The proof has the wrong length for this relation and level.
+    Malformed { expected: usize, actual: usize },
+    /// The proof does not verify.
+    Rejected,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::MissingWitness => write!(f, "the witness does not supply every secret bit"),
+            Error::Unsatisfied => write!(f, "the witness does not satisfy the relation"),
+            Error::Entropy => write!(f, "the operating system returned no randomness"),
+            Error::Inconsistent => write!(f, "the relation is not a fixed circuit"),
+            Error::Malformed { expected, actual } => {
+                write!(
+                    f,
+                    "proof has {actual} bytes; this relation needs exactly {expected}"
+                )
+            }
+            Error::Rejected => write!(f, "the proof does not verify"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Size of the relation's circuit, or `Rejected` if it can never be satisfied.
+pub fn shape<R: Relation>(relation: &R) -> Result<Shape, Error> {
+    verifier::count(relation).ok_or(Error::Rejected)
+}
+
+/// Exact length of a proof for this relation.
+pub fn proof_len<R: Relation>(level: Level, relation: &R) -> Result<usize, Error> {
+    Ok(layout::Layout::new(level.limbs(), shape(relation)?.committed()).proof_len())
+}
+
+/// Evaluates the relation on a witness without proving anything.
+pub fn check<R: Relation>(relation: &R, witness: &R::Witness) -> Result<Shape, Error> {
+    match prover::evaluate(relation, witness)? {
+        (shape, _, true) => Ok(shape),
+        _ => Err(Error::Unsatisfied),
+    }
+}
+
+pub fn prove<R: Relation>(
+    level: Level,
+    relation: &R,
+    witness: &R::Witness,
+) -> Result<Vec<u8>, Error> {
+    let mut entropy = Zeroizing::new([0u8; 64]);
+    OsRng
+        .try_fill_bytes(&mut *entropy)
+        .map_err(|_| Error::Entropy)?;
+    prove_with_entropy(level, relation, witness, &entropy)
+}
+
+/// As [`prove`], with the caller's 64 bytes in place of the operating system's. The bytes
+/// must be secret and fresh.
+pub fn prove_with_entropy<R: Relation>(
+    level: Level,
+    relation: &R,
+    witness: &R::Witness,
+    entropy: &[u8; 64],
+) -> Result<Vec<u8>, Error> {
+    match level {
+        Level::L128 => prover::prove::<2, R>(relation, witness, entropy),
+        Level::L192 => prover::prove::<3, R>(relation, witness, entropy),
+        Level::L256 => prover::prove::<4, R>(relation, witness, entropy),
+    }
+}
+
+pub fn verify<R: Relation>(level: Level, relation: &R, proof: &[u8]) -> Result<(), Error> {
+    match level {
+        Level::L128 => verifier::verify::<2, R>(relation, proof),
+        Level::L192 => verifier::verify::<3, R>(relation, proof),
+        Level::L256 => verifier::verify::<4, R>(relation, proof),
+    }
+}

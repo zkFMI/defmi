@@ -5832,6 +5832,17 @@ version = "0.1.0"
 source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"
 
 [[package]]
+name = "zkfmi-voleith"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+ "sha3 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "zkfmi-zk"
 version = "0.1.0"
 source = "git+https://github.com/zkFMI/zkpi.git?rev=ec0e4f67c632b0c2038776fdcb007c32be11436c#ec0e4f67c632b0c2038776fdcb007c32be11436c"

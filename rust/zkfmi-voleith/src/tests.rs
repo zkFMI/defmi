@@ -1,0 +1,350 @@
+//! End-to-end checks: known answers, round trips, altered proofs, and proofs of false
+//! statements.
+
+use sha2::{Digest, Sha512};
+
+use crate::circuit::{Circuit, Core, Relation};
+use crate::gadgets::{arith, bytes, select, sha512::sha512};
+use crate::layout::Layout;
+use crate::{check, proof_len, prove_with_entropy, prover, shape, verify, Error, Level};
+
+const LEVELS: [Level; 3] = [Level::L128, Level::L192, Level::L256];
+const ENTROPY: [u8; 64] = [0x5a; 64];
+
+/// "I know a message of `len` bytes with this SHA-512 digest."
+struct Preimage {
+    len: usize,
+    digest: [u8; 64],
+}
+
+impl Relation for Preimage {
+    type Witness = Vec<u8>;
+    fn statement(&self) -> Vec<u8> {
+        [&(self.len as u64).to_le_bytes()[..], &self.digest].concat()
+    }
+    fn synthesize<C: Core>(&self, circuit: &mut Circuit<C>, witness: Option<&Vec<u8>>) {
+        let message = bytes::secret(circuit, self.len, witness.map(Vec::as_slice));
+        let digest = sha512(circuit, &message);
+        bytes::assert_equal(circuit, &digest, &bytes::constant(&self.digest));
+    }
+}
+
+fn preimage(len: usize) -> (Preimage, Vec<u8>) {
+    let message: Vec<u8> = (0..len).map(|i| (i * 131 + 17) as u8).collect();
+    let digest = Sha512::digest(&message).into();
+    (Preimage { len, digest }, message)
+}
+
+/// "I know x and y with x + y = total (no wrapping) and x at a hidden position of the table."
+struct Toy {
+    total: u128,
+    table: Vec<u8>,
+}
+
+struct ToyWitness {
+    x: u64,
+    y: u64,
+    position: u8,
+}
+
+impl Relation for Toy {
+    type Witness = ToyWitness;
+    fn statement(&self) -> Vec<u8> {
+        [&self.total.to_le_bytes()[..], &self.table].concat()
+    }
+    fn synthesize<C: Core>(&self, circuit: &mut Circuit<C>, witness: Option<&ToyWitness>) {
+        let x = bytes::secret(
+            circuit,
+            8,
+            witness.map(|w| w.x.to_be_bytes()).as_ref().map(|b| &b[..]),
+        );
+        let y = bytes::secret(
+            circuit,
+            8,
+            witness.map(|w| w.y.to_be_bytes()).as_ref().map(|b| &b[..]),
+        );
+        let position: Vec<_> = (0..3)
+            .map(|bit| circuit.secret(witness.map(|w| w.position >> bit & 1 == 1)))
+            .collect();
+        let total = arith::sum(
+            circuit,
+            &[arith::from_be_bytes(&x), arith::from_be_bytes(&y)],
+        );
+        arith::assert_equal(circuit, &total, &arith::constant(self.total, 65));
+        let wires = select::one_hot(circuit, &position);
+        let entry = select::read(circuit, &wires, &self.table, 8);
+        bytes::assert_equal(circuit, &entry, &x);
+    }
+}
+
+fn toy() -> (Toy, ToyWitness) {
+    let x = 0xfedc_ba98_7654_3210u64;
+    let y = 0x8000_0000_0000_0001u64;
+    let mut table = Vec::new();
+    for entry in 0..6u64 {
+        table.extend(
+            (if entry == 5 {
+                x
+            } else {
+                entry * 0x0101_0101_0101_0101 + 3
+            })
+            .to_be_bytes(),
+        );
+    }
+    (
+        Toy {
+            total: u128::from(x) + u128::from(y),
+            table,
+        },
+        ToyWitness { x, y, position: 5 },
+    )
+}
+
+#[test]
+fn sha512_circuit_matches_the_reference_at_every_padding_boundary() {
+    for len in [
+        0usize, 1, 3, 55, 111, 112, 113, 127, 128, 129, 200, 239, 240, 241, 300,
+    ] {
+        let (relation, message) = preimage(len);
+        check(&relation, &message).unwrap_or_else(|error| panic!("length {len}: {error}"));
+        let mut wrong = Preimage {
+            len,
+            digest: relation.digest,
+        };
+        wrong.digest[63] ^= 1;
+        assert_eq!(
+            check(&wrong, &message),
+            Err(Error::Unsatisfied),
+            "length {len}"
+        );
+        let mut other = message.clone();
+        if let Some(first) = other.first_mut() {
+            *first ^= 0x80;
+            assert_eq!(
+                check(&relation, &other),
+                Err(Error::Unsatisfied),
+                "length {len}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fully_secret_compression_costs_at_most_58120_gates() {
+    // One block has a public initial state, so some rounds fold; the second block of a
+    // two-block message does not, and is the general case.
+    let one = shape(&preimage(100).0).unwrap();
+    let two = shape(&preimage(228).0).unwrap();
+    let general = two.ands - one.ands;
+    println!("gates: first block {}, later block {general}", one.ands);
+    assert!(general <= 58_120, "{general}");
+    assert!(general >= 57_000, "{general}");
+    assert!(one.ands < general);
+    assert_eq!(one.secrets, 800);
+    assert_eq!(one.assertions, 512);
+}
+
+#[test]
+fn a_witness_of_the_wrong_length_is_reported_not_trimmed() {
+    let (relation, mut message) = preimage(40);
+    message.push(0);
+    assert_eq!(check(&relation, &message), Err(Error::MissingWitness));
+    message.truncate(39);
+    assert_eq!(check(&relation, &message), Err(Error::MissingWitness));
+}
+
+#[test]
+fn toy_relation_round_trips_at_every_level() {
+    let (relation, witness) = toy();
+    let size = shape(&relation).unwrap();
+    assert_eq!(size.secrets, 131);
+    assert_eq!(size.ands, 64 + 6);
+    for level in LEVELS {
+        let proof = prove_with_entropy(level, &relation, &witness, &ENTROPY).unwrap();
+        assert_eq!(proof.len(), proof_len(level, &relation).unwrap());
+        verify(level, &relation, &proof).unwrap();
+        // The same inputs give the same proof; fresh entropy gives another one.
+        assert_eq!(
+            proof,
+            prove_with_entropy(level, &relation, &witness, &ENTROPY).unwrap()
+        );
+        let again = prove_with_entropy(level, &relation, &witness, &[0x33; 64]).unwrap();
+        assert_ne!(proof, again);
+        verify(level, &relation, &again).unwrap();
+    }
+}
+
+#[test]
+fn a_false_witness_is_refused_by_the_prover() {
+    let (relation, mut witness) = toy();
+    witness.y += 1;
+    assert_eq!(
+        prove_with_entropy(Level::L192, &relation, &witness, &ENTROPY),
+        Err(Error::Unsatisfied)
+    );
+    let (relation, mut witness) = toy();
+    witness.position = 4;
+    assert_eq!(
+        prove_with_entropy(Level::L192, &relation, &witness, &ENTROPY),
+        Err(Error::Unsatisfied)
+    );
+}
+
+#[test]
+fn every_part_of_a_proof_is_checked() {
+    let (relation, witness) = toy();
+    for level in LEVELS {
+        let proof = prove_with_entropy(level, &relation, &witness, &ENTROPY).unwrap();
+        // Region boundaries of the layout, and a walk through the whole proof.
+        let layout = Layout::new(level.limbs(), shape(&relation).unwrap().committed());
+        let mut positions: Vec<usize> = (0..proof.len()).step_by(89).collect();
+        let mut edge = 0;
+        for size in [
+            layout.commitment(),
+            (layout.repetitions() - 1) * layout.position_bytes(),
+            layout.image(),
+            layout.witness_bytes(),
+            layout.seed(),
+            layout.repetitions() * layout.opening(),
+            layout.seed(),
+        ] {
+            positions.extend([edge, edge + size - 1]);
+            edge += size;
+        }
+        assert_eq!(edge, proof.len());
+        for position in positions {
+            for bit in [0, 7] {
+                let mut altered = proof.clone();
+                altered[position] ^= 1 << bit;
+                assert_eq!(
+                    verify(level, &relation, &altered),
+                    Err(Error::Rejected),
+                    "{level:?}: byte {position} bit {bit}"
+                );
+            }
+        }
+        let expected = proof.len();
+        assert_eq!(
+            verify(level, &relation, &proof[..expected - 1]),
+            Err(Error::Malformed {
+                expected,
+                actual: expected - 1
+            })
+        );
+        let mut longer = proof.clone();
+        longer.push(0);
+        assert_eq!(
+            verify(level, &relation, &longer),
+            Err(Error::Malformed {
+                expected,
+                actual: expected + 1
+            })
+        );
+    }
+}
+
+#[test]
+fn a_proof_is_bound_to_its_statement_and_level() {
+    let (relation, witness) = toy();
+    let proof = prove_with_entropy(Level::L192, &relation, &witness, &ENTROPY).unwrap();
+    let mut other_total = toy().0;
+    other_total.total += 1;
+    assert_eq!(
+        verify(Level::L192, &other_total, &proof),
+        Err(Error::Rejected)
+    );
+    let mut other_table = toy().0;
+    other_table.table[3] ^= 1;
+    assert_eq!(
+        verify(Level::L192, &other_table, &proof),
+        Err(Error::Rejected)
+    );
+    assert!(matches!(
+        verify(Level::L128, &relation, &proof),
+        Err(Error::Malformed { .. })
+    ));
+    assert!(matches!(
+        verify(Level::L256, &relation, &proof),
+        Err(Error::Malformed { .. })
+    ));
+}
+
+/// Runs the honest prover on committed bits that do not satisfy the relation.
+fn forged<const N: usize>(relation: &Toy, witness: &ToyWitness, flip: Option<usize>) -> Vec<u8> {
+    let (size, mut bits, _) = prover::evaluate(relation, witness).unwrap();
+    if let Some(index) = flip {
+        bits[index / 8] ^= 1 << (index % 8);
+    }
+    prover::prove_committed::<N, Toy>(relation, witness, size, bits, &ENTROPY).unwrap()
+}
+
+#[test]
+fn proofs_of_false_statements_do_not_verify() {
+    let (relation, honest) = toy();
+    let size = shape(&relation).unwrap();
+
+    // An assertion fails: the sum is off by one, or the table entry is another one.
+    let wrong_sum = ToyWitness {
+        y: honest.y + 1,
+        ..toy().1
+    };
+    let wrong_entry = ToyWitness {
+        position: 2,
+        ..toy().1
+    };
+    // A gate fails: one committed bit is flipped after the circuit was evaluated. Every
+    // committed bit is tried at the level used in deployment.
+    for level in LEVELS {
+        let check = |proof: Vec<u8>, what: &str| {
+            assert_eq!(
+                verify(level, &relation, &proof),
+                Err(Error::Rejected),
+                "{level:?}: {what}"
+            );
+        };
+        match level {
+            Level::L128 => {
+                check(forged::<2>(&relation, &wrong_sum, None), "sum");
+                check(forged::<2>(&relation, &wrong_entry, None), "entry");
+                check(forged::<2>(&relation, &honest, Some(150)), "gate");
+            }
+            Level::L192 => {
+                check(forged::<3>(&relation, &wrong_sum, None), "sum");
+                check(forged::<3>(&relation, &wrong_entry, None), "entry");
+                for index in 0..size.committed() {
+                    check(
+                        forged::<3>(&relation, &honest, Some(index)),
+                        &format!("bit {index}"),
+                    );
+                }
+            }
+            Level::L256 => {
+                check(forged::<4>(&relation, &wrong_sum, None), "sum");
+                check(forged::<4>(&relation, &wrong_entry, None), "entry");
+                check(forged::<4>(&relation, &honest, Some(150)), "gate");
+            }
+        }
+    }
+    // The unaltered bits do verify through the same path, so the refusals above are about
+    // the statement and not about the test's way of calling the prover.
+    verify(
+        Level::L192,
+        &relation,
+        &forged::<3>(&relation, &honest, None),
+    )
+    .unwrap();
+}
+
+#[test]
+fn sha512_preimage_round_trips() {
+    let (relation, message) = preimage(64);
+    let proof = prove_with_entropy(Level::L192, &relation, &message, &ENTROPY).unwrap();
+    assert_eq!(proof.len(), proof_len(Level::L192, &relation).unwrap());
+    verify(Level::L192, &relation, &proof).unwrap();
+    let mut other = Preimage {
+        len: 64,
+        digest: relation.digest,
+    };
+    other.digest[0] ^= 1;
+    assert_eq!(verify(Level::L192, &other, &proof), Err(Error::Rejected));
+}
