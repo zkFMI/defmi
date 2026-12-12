@@ -150,12 +150,62 @@ impl Chain {
         Ok(())
     }
 
+    /// Begin and every chunk.
+    fn begin_and_upload(
+        &mut self,
+        request: &TransitionRequest,
+        proof: &[u8],
+    ) -> Result<(), String> {
+        self.submit(Action::begin(request.clone()))?;
+        self.upload(request.statement.operation_id, proof)
+    }
+
     /// Begin, every chunk, commit.
     fn run(&mut self, request: &TransitionRequest, proof: &[u8]) -> Result<(), String> {
-        let operation_id = request.statement.operation_id;
-        self.submit(Action::begin(request.clone()))?;
-        self.upload(operation_id, proof)?;
-        self.submit(Action::Commit(operation_id))
+        self.begin_and_upload(request, proof)?;
+        self.submit(Action::Commit(request.statement.operation_id))
+    }
+
+    /// Commits a transition whose proof the ledger must refuse, and checks what that
+    /// leaves: an accepted transaction, the holdings of `before`, and an approval that
+    /// cannot reach the proof check again.
+    fn commit_refused(&mut self, operation_id: Digest512, before: &ResearchPqcNotesState) {
+        let commit = Action::Commit(operation_id);
+        let (approved_at, sequence) = (self.root(), self.ledger().sequence);
+        let approval = self
+            .authorizer
+            .approve(
+                commit.approval_statement().unwrap(),
+                approved_at,
+                &self.signers,
+            )
+            .unwrap();
+        let mut reordered = approval.clone();
+        reordered.approvals.reverse();
+        let reordered = commit.encode(&reordered, approved_at).unwrap();
+        let commit = commit.encode(&approval, approved_at).unwrap();
+
+        let mut twin = self.state.clone();
+        self.state
+            .apply(&commit, &self.authorizer, TIME)
+            .expect("a commit that reaches the proof check is accepted whatever the proof says");
+        // The order of the signatures is free, so the approval has a second encoding. It is
+        // a transaction of its own, and as good as the first while the state stands.
+        twin.apply(&reordered, &self.authorizer, TIME)
+            .expect("the approval in its other encoding admits the same commit");
+        assert!(
+            self.holdings() == *before,
+            "a refused proof left something in the ledger"
+        );
+        assert_eq!(self.ledger().sequence, sequence + 1);
+        assert_ne!(self.root(), approved_at);
+        // Neither the same bytes nor the same approval in its other encoding reaches the
+        // check a second time, and nothing is left to commit or to abort.
+        let again = |bytes: &[u8]| self.state.clone().apply(bytes, &self.authorizer, TIME);
+        refused(again(&commit).map(drop), "already applied");
+        refused(again(&reordered).map(drop), "stale state root");
+        refused(self.submit(Action::Commit(operation_id)), "not pending");
+        refused(self.submit(Action::Abort(operation_id)), "not pending");
     }
 
     fn issue(&mut self, amount: u64, to: &[(u64, &Party)]) -> Result<(), String> {
@@ -398,7 +448,7 @@ fn a_transition_is_refused_unless_every_part_holds() {
     let (request, proof) = chain.transfer(&alice, &[0], 0..3, &[(70, &bob)]);
     let operation_id = request.statement.operation_id;
 
-    // Begin: the statement, its window and its proof length must be the ledger's own.
+    // Begin: the statement and its window must be the ledger's own.
     let begin = |change: &dyn Fn(&mut TransitionRequest)| {
         let mut altered = request.clone();
         change(&mut altered);
@@ -412,8 +462,17 @@ fn a_transition_is_refused_unless_every_part_holds() {
         begin(&|r| r.statement.policy.deployment_id.push('x')),
         "misfiled",
     );
-    refused(begin(&|r| r.proof_len += 1), "must have");
-    refused(begin(&|r| r.proof_len -= 1), "must have");
+    // The announced length of the proof is held to the limit for one proof and to nothing
+    // else: no validator sizes a circuit before a commit, so a length that is not the
+    // proof's is found out there (see the test of proofs that do not verify).
+    refused(
+        begin(&|r| r.proof_len = MAX_PROOF_BYTES as u64 + 1),
+        "at most",
+    );
+    refused(begin(&|r| r.proof_len = u64::MAX), "at most");
+    for off_by_one in [request.proof_len + 1, request.proof_len - 1] {
+        begin(&|r| r.proof_len = off_by_one).unwrap();
+    }
     // Another run of the ledger's notes than the one the statement names, and windows that
     // are no run of the ledger's notes at all.
     const ANOTHER_WINDOW: &str = "differs from its membership window";
@@ -551,62 +610,34 @@ fn a_transition_is_refused_unless_every_part_holds() {
     );
 }
 
+/// What the verifier itself says of a proof that must be refused, outside any ledger.
+fn unproved(statement: &TransitionStatement, basis: Basis<'_>, proof: &[u8]) {
+    refused(proof::verify(statement, basis, proof), "does not verify")
+}
+
 #[test]
-fn a_proof_that_does_not_verify_changes_nothing_and_can_be_abandoned() {
+fn a_proof_that_does_not_verify_ends_its_transition_and_spends_the_approval() {
     let (alice, bob) = (Party::new(), Party::new());
     let mut chain = Chain::new();
     chain.issue(100, &[(100, &alice)]).unwrap();
     let before = chain.holdings();
+    let window = Window {
+        start: 0,
+        commitments: chain.list(0..1).iter().map(|n| n.note.commitment).collect(),
+    };
 
     // One changed bit in an honest proof.
     let (request, proof) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
     let mut damaged = proof.clone();
     damaged[proof.len() / 2] ^= 1;
     let altered = TransitionRequest::new(request.statement.clone(), request.basis, &damaged);
-    let operation_id = altered.statement.operation_id;
-    let begin = Action::begin(altered.clone());
-    let approved_at = chain.root();
-    let approval = chain
-        .authorizer
-        .approve(
-            begin.approval_statement().unwrap(),
-            approved_at,
-            &chain.signers,
-        )
-        .unwrap();
-    let mut reordered = approval.clone();
-    reordered.approvals.reverse();
-    let reordered = begin.encode(&reordered, approved_at).unwrap();
-    let mut twin = chain.clone();
-    twin.state
-        .apply(&reordered, &twin.authorizer, TIME)
-        .expect("the order of the signatures is free, so one approval has many encodings");
-    chain
-        .state
-        .apply(
-            &begin.encode(&approval, approved_at).unwrap(),
-            &chain.authorizer,
-            TIME,
-        )
-        .unwrap();
-    chain.upload(operation_id, &damaged).unwrap();
-    refused(
-        chain.submit(Action::Commit(operation_id)),
-        "does not verify",
-    );
-    chain.submit(Action::Abort(operation_id)).unwrap();
-    assert!(chain.holdings() == before);
-    // The ledger holds what it held, but this is not the state the begin was approved at,
-    // so the same approval in another encoding admits nothing.
-    assert_ne!(chain.root(), approved_at);
-    assert!(chain
-        .state
-        .apply(&reordered, &chain.authorizer, TIME)
-        .is_err());
+    chain.begin_and_upload(&altered, &damaged).unwrap();
+    unproved(&altered.statement, Basis::Transfer(&window), &damaged);
+    chain.commit_refused(altered.statement.operation_id, &before);
 
     // A transfer that creates more than it spends. The prover refuses it. What its
     // algorithm computes without that refusal is a whole proof of the right length, which
-    // uploads like any other and is refused at commit.
+    // uploads like any other and ends at commit with nothing listed.
     let (honest, honest_proof) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
     let (held, listed, payee) = (alice.read(&chain, 0), chain.list(0..1), bob.payee());
     let spent = [SpentNote {
@@ -623,21 +654,12 @@ fn a_proof_that_does_not_verify_changes_nothing_and_can_be_abandoned() {
         prove_transfer_unchecked(&policy(), chain.root(), &listed, &spent, &more, &mut OsRng)
             .unwrap();
     assert_eq!(forged.len() as u64, honest.proof_len);
-    let operation_id = inflated.statement.operation_id;
-    chain.run(&inflated, &forged).unwrap_err();
-    refused(
-        chain.submit(Action::Commit(operation_id)),
-        "does not verify",
-    );
-    chain.submit(Action::Abort(operation_id)).unwrap();
-    assert!(chain.holdings() == before);
+    chain.begin_and_upload(&inflated, &forged).unwrap();
+    unproved(&inflated.statement, Basis::Transfer(&window), &forged);
+    chain.commit_refused(inflated.statement.operation_id, &before);
 
     // A proof that does verify, of another statement, is no better: the honest proof of
     // 100 into 100, uploaded for 100 into 101.
-    let window = Window {
-        start: 0,
-        commitments: listed.iter().map(|n| n.note.commitment).collect(),
-    };
     proof::verify(&honest.statement, Basis::Transfer(&window), &honest_proof)
         .expect("the borrowed proof is a valid proof of its own statement");
     let (inflated, _) =
@@ -645,35 +667,66 @@ fn a_proof_that_does_not_verify_changes_nothing_and_can_be_abandoned() {
             .unwrap();
     let borrowed =
         TransitionRequest::new(inflated.statement.clone(), inflated.basis, &honest_proof);
-    let operation_id = borrowed.statement.operation_id;
-    chain.run(&borrowed, &honest_proof).unwrap_err();
-    refused(
-        chain.submit(Action::Commit(operation_id)),
-        "does not verify",
-    );
-    chain.submit(Action::Abort(operation_id)).unwrap();
-    assert!(chain.holdings() == before);
+    chain.begin_and_upload(&borrowed, &honest_proof).unwrap();
+    unproved(&borrowed.statement, Basis::Transfer(&window), &honest_proof);
+    chain.commit_refused(borrowed.statement.operation_id, &before);
 
     // An issuance of more than its terms fares the same.
-    let terms = || IssuanceTerms {
+    let terms = IssuanceTerms {
         asset_id: GOLD,
         amount: 50,
     };
     let greedy = [(51, &payee)];
     refused(
-        prove_issue(&policy(), chain.root(), terms(), &greedy, &mut OsRng).map(drop),
+        prove_issue(&policy(), chain.root(), terms, &greedy, &mut OsRng).map(drop),
         "does not satisfy the relation",
     );
     let (greedy, forged) =
-        prove_issue_unchecked(&policy(), chain.root(), terms(), &greedy, &mut OsRng).unwrap();
-    let operation_id = greedy.statement.operation_id;
-    chain.run(&greedy, &forged).unwrap_err();
-    refused(
-        chain.submit(Action::Commit(operation_id)),
-        "does not verify",
+        prove_issue_unchecked(&policy(), chain.root(), terms, &greedy, &mut OsRng).unwrap();
+    chain.begin_and_upload(&greedy, &forged).unwrap();
+    unproved(&greedy.statement, Basis::Issue(&terms), &forged);
+    chain.commit_refused(greedy.statement.operation_id, &before);
+
+    // Nor does a valid proof of the very statement commit it, if it is not the proof that
+    // was announced: the begin fixes the bytes, and a prover makes other bytes each time.
+    let exact = [(50, &payee)];
+    let draft = proof::draft_issue(
+        &policy(),
+        chain.root(),
+        fresh_id(),
+        &terms,
+        &exact,
+        &mut OsRng,
+    )
+    .unwrap();
+    let openings: Vec<_> = draft.outputs.iter().collect();
+    let prove = || proof::prove(&draft.statement, Basis::Issue(&terms), &[], &openings).unwrap();
+    let (announced, uploaded) = (prove(), prove());
+    assert_ne!(announced, uploaded);
+    proof::verify(&draft.statement, Basis::Issue(&terms), &uploaded)
+        .expect("the uploaded proof is a valid proof of the statement");
+    let request = TransitionRequest::new(
+        draft.statement.clone(),
+        BasisRequest::Issue { terms },
+        &announced,
     );
-    chain.submit(Action::Abort(operation_id)).unwrap();
-    assert!(chain.holdings() == before);
+    chain.begin_and_upload(&request, &uploaded).unwrap();
+    chain.commit_refused(request.statement.operation_id, &before);
+
+    // Nor a proof of another length. A begin takes the announced length as it is, because
+    // no validator sizes a circuit before a commit. The verifier finds there that the
+    // relation needs a different length.
+    let (request, proof) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
+    let mut longer = proof.clone();
+    longer.push(0);
+    let padded = TransitionRequest::new(request.statement.clone(), request.basis, &longer);
+    assert_eq!(padded.proof_len, request.proof_len + 1);
+    chain.begin_and_upload(&padded, &longer).unwrap();
+    refused(
+        proof::verify(&padded.statement, Basis::Transfer(&window), &longer),
+        "needs exactly",
+    );
+    chain.commit_refused(padded.statement.operation_id, &before);
 
     // After all that, the honest transfer still goes through, restated against the state
     // as it is now.
@@ -851,7 +904,7 @@ fn one_proof_has_a_size_limit() {
     );
     refused(
         chain.submit(Action::begin(too_large)),
-        &format!("must have {over} bytes and at most {MAX_PROOF_BYTES}"),
+        &format!("at most {MAX_PROOF_BYTES} bytes, not {over}"),
     );
     chain.submit(Action::begin(fits)).unwrap();
 }
@@ -908,9 +961,10 @@ fn the_root_covers_a_waiting_transition_and_each_chunk_of_its_proof() {
     a.submit(Action::Chunk(chunk(&proof, 1))).unwrap();
     b.submit(Action::Chunk(chunk(&damaged, 1))).unwrap();
     assert_ne!(a.root(), b.root());
+    // Both commits are accepted. The validator that holds the announced bytes lists the
+    // notes; the other one's transition ends with nothing.
     a.submit(Action::Commit(operation_id)).unwrap();
-    refused(
-        b.submit(Action::Commit(operation_id)),
-        "differs from the digest that was approved",
-    );
+    b.commit_refused(operation_id, &chain.holdings());
+    assert_eq!(a.ledger().note_count(), 2);
+    assert!(a.ledger().receipt(&operation_id).is_some());
 }

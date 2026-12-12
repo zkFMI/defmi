@@ -116,10 +116,12 @@ impl PendingTransition {
         Ok(())
     }
 
+    fn is_uploaded(&self) -> bool {
+        self.chunks.len() == self.request.chunk_count()
+    }
+
+    /// The uploaded bytes, if they are the ones the begin announced.
     fn proof(&self) -> Result<Vec<u8>, String> {
-        if self.chunks.len() != self.request.chunk_count() {
-            return Err("PQC note proof upload is incomplete".into());
-        }
         let proof = self
             .chunks
             .iter()
@@ -227,6 +229,11 @@ impl ResearchPqcNotesState {
 
     /// Every invariant of the ledger. A state that passes can commit each of its pending
     /// transitions as soon as its proof is complete and verifies.
+    ///
+    /// No circuit is built here, and so none before a commit. Whether the length a begin
+    /// announced is the length of a proof of its statement is the verifier's question:
+    /// sizing the circuit to answer it earlier would be proof work done for a transaction
+    /// that can be refused and sent again.
     pub fn validate(&self, policy: Option<&DeploymentCryptoPolicy>) -> Result<(), String> {
         if self.is_empty() {
             return Ok(());
@@ -283,12 +290,16 @@ impl ResearchPqcNotesState {
             {
                 return Err("pending PQC note transition is misfiled or already committed".into());
             }
-            let expected = proof::proof_len(&request.statement, self.basis(request)?.borrowed())?;
-            if request.proof_len != expected as u64 || expected > MAX_PROOF_BYTES {
-                return Err(format!(
-                    "PQC note proof must have {expected} bytes and at most {MAX_PROOF_BYTES}"
-                ));
-            }
+            proof::require_provable(&request.statement, self.basis(request)?.borrowed())?;
+            let announced = usize::try_from(request.proof_len)
+                .ok()
+                .filter(|announced| *announced <= MAX_PROOF_BYTES)
+                .ok_or_else(|| {
+                    format!(
+                        "PQC note proof may have at most {MAX_PROOF_BYTES} bytes, not {}",
+                        request.proof_len
+                    )
+                })?;
             pending.validate_chunks()?;
             if request
                 .statement
@@ -312,7 +323,7 @@ impl ResearchPqcNotesState {
                     .checked_add(terms.amount)
                     .ok_or("PQC note supply would overflow")?;
             }
-            reserved_bytes += expected;
+            reserved_bytes += announced;
             reserved_notes += request.statement.outputs.len();
         }
         if self.pending.len() > MAX_PENDING_TRANSITIONS
@@ -398,15 +409,25 @@ impl ResearchPqcNotesState {
         Ok(())
     }
 
+    /// Ends a pending transition whose proof has arrived in full, one way or the other.
+    ///
+    /// The proof is checked here and nowhere else. If the uploaded bytes are the announced
+    /// ones and verify, the outputs are listed, the nullifiers spent and a receipt stored.
+    /// If they do not, the transition is dropped: what it held is free again and nothing
+    /// of it enters the ledger. Both ways the transaction is accepted and the sequence
+    /// moves on, so the approval that reached the check cannot reach it a second time.
+    /// Checking a proof is the one expensive step of this ledger, and a refusal that left
+    /// the state as it was could be asked for again and again with the same approved bytes.
     pub(super) fn commit(&mut self, operation_id: &Digest512) -> Result<(), String> {
         let pending = self
             .pending
             .get(operation_id)
             .ok_or("PQC note transition is not pending")?;
+        if !pending.is_uploaded() {
+            return Err("PQC note proof upload is incomplete".into());
+        }
         let request = &pending.request;
         let basis = self.basis(request)?;
-        proof::verify(&request.statement, basis.borrowed(), &pending.proof()?)?;
-
         let issued = match &basis {
             OwnedBasis::Issue(terms) => {
                 let total = self
@@ -423,10 +444,18 @@ impl ResearchPqcNotesState {
             first_output: self.note_count(),
             outputs: request.statement.outputs.len() as u32,
         };
+        let verdict = pending
+            .proof()
+            .and_then(|proof| proof::verify(&request.statement, basis.borrowed(), &proof));
         let pending = self
             .pending
             .remove(operation_id)
             .expect("the transition was pending above");
+        if verdict.is_err() {
+            // The verdict is the absence of a receipt for this operation. Its wording can
+            // be had from `proof::verify` by anyone who holds the statement and the proof.
+            return Ok(());
+        }
         self.notes.extend(
             pending
                 .request

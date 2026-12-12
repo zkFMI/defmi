@@ -19,11 +19,7 @@ pub(crate) fn evaluate<R: Relation>(
     if core.missing {
         return Err(Error::MissingWitness);
     }
-    Ok((
-        core.shape,
-        Zeroizing::new(core.bits),
-        !(contradiction || core.unsatisfied),
-    ))
+    Ok((core.shape, core.bits, !(contradiction || core.unsatisfied)))
 }
 
 pub(crate) fn prove<const N: usize, R: Relation>(

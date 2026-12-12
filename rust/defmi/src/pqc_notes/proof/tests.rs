@@ -507,6 +507,7 @@ fn transfer_needs_the_owner_the_listed_note_and_equal_value() {
         .contains("duplicate PQC nullifier"));
     // Nothing is proved or verified for such a statement: no relation is built for it.
     for refusal in [
+        require_provable(&twice, basis),
         proof_len(&twice, basis).map(drop),
         verify(&twice, basis, &attempt(&honest).unwrap()),
     ] {
@@ -651,6 +652,14 @@ fn a_drafted_transition_is_proved_and_read_by_its_recipients() {
     assert!(draft_transfer(&policy(), [2; 32], second, &listed, &[], &[], &mut OsRng).is_err());
 }
 
+/// Whether a statement has a relation, asked both ways: by `proof_len`, which sizes the
+/// circuit, and by `require_provable`, which builds none. The two must agree.
+fn relation(statement: &TransitionStatement, basis: Basis<'_>) -> Result<(), String> {
+    let answer = require_provable(statement, basis);
+    assert_eq!(answer, proof_len(statement, basis).map(drop));
+    answer
+}
+
 #[test]
 fn only_issue_and_transfer_have_a_relation() {
     let alice = Party::new();
@@ -664,17 +673,18 @@ fn only_issue_and_transfer_have_a_relation() {
     statement.operation = Operation::Claim {
         claim_id: Digest512::from_bytes([4; 64]),
     };
+    relation(&issuance(&terms, &[&note], &alice), Basis::Issue(&terms)).unwrap();
     for basis in [Basis::Issue(&terms), Basis::Transfer(&listed)] {
-        assert!(proof_len(&statement, basis)
+        assert!(relation(&statement, basis)
             .unwrap_err()
             .contains("no proved relation"));
     }
     let mut empty = issuance(&terms, &[&note], &alice);
     empty.outputs.clear();
-    assert!(proof_len(&empty, Basis::Issue(&terms)).is_err());
+    assert!(relation(&empty, Basis::Issue(&terms)).is_err());
     let mut spending = issuance(&terms, &[&note], &alice);
     spending.nullifiers.push(Digest512::from_bytes([5; 64]));
-    assert!(proof_len(&spending, Basis::Issue(&terms)).is_err());
+    assert!(relation(&spending, Basis::Issue(&terms)).is_err());
     let mut large = Window::empty();
     large.commitments = vec![Digest512::from_bytes([6; 64]); MAX_WINDOW_NOTES + 1];
     assert!(large.root(&policy()).is_err());

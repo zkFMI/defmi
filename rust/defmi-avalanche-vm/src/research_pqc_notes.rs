@@ -3,8 +3,9 @@
 //! A transition enters in three kinds of transaction, each approved by the deployment's
 //! quorum like every other: **begin** fixes the statement, what it is proved against and
 //! the proof's length and digest; **chunk** carries the proof, which does not fit one
-//! transaction; **commit** makes every validator check the proof and, only then, append
-//! the output notes and mark the nullifiers spent. **Abort** drops a transition that was
+//! transaction; **commit** makes every validator check the proof and ends the transition:
+//! if the proof verifies, the output notes are appended and the nullifiers marked spent,
+//! and if it does not, the transition is dropped. **Abort** drops a transition that was
 //! begun and will not be committed.
 //!
 //! The list of notes only grows. A spend is proved against a run of consecutive entries
@@ -16,6 +17,12 @@
 //!
 //! Every accepted transaction advances the ledger's sequence, so no state root occurs
 //! twice. An approval is bound to the root it was given at and thus admits one transaction.
+//!
+//! A validator does proof work in one place, the commit, and a commit that reaches it is
+//! accepted whatever the proof says. One approval therefore buys at most one check of one
+//! proof. Begin, chunk and abort build no circuit: a begin holds the announced length to
+//! [`MAX_PROOF_BYTES`] and leaves the question whether it is the right length to the
+//! verifier.
 //!
 //! Research build only. The whole state is one document, which bounds this ledger to
 //! [`MAX_NOTES`] notes; the proof system has had no external review.

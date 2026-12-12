@@ -5,7 +5,7 @@ use defmi::pqc_notes::{Digest512, NoteOpening};
 use defmi_avalanche_vm::{
     research_pqc_notes::{
         prove_issue, prove_transfer, prove_transfer_unchecked, Action, BasisRequest,
-        TransitionRequest,
+        TransitionRequest, MAX_PROOF_BYTES,
     },
     transaction::TransactionEnvelope,
 };
@@ -108,7 +108,7 @@ fn scenario(h: &mut Harness) -> Result<(), String> {
     ];
     h.read_back("Carol's payment to Bob", &unspent)?;
 
-    // Two transitions that are begun and fully uploaded but must not commit.
+    // Four transitions that are begun and must leave nothing behind.
     let (summary_before, contents_before) = (summary(h)?, h.ledger_contents()?);
     //  - Bob's honest payment of his 64 to Alice, with one bit of the proof changed.
     let bob_window = h.list(0, 3, 3)?;
@@ -125,7 +125,7 @@ fn scenario(h: &mut Harness) -> Result<(), String> {
     let mut damaged_proof = honest_proof.clone();
     damaged_proof[honest_proof.len() / 2] ^= 1;
     let damaged = TransitionRequest::new(honest.statement.clone(), honest.basis, &damaged_proof);
-    let abandoned_begin = h.begin_and_upload("a damaged proof", &damaged, &damaged_proof)?;
+    let refused_begin = h.begin_and_upload("a damaged proof", &damaged, &damaged_proof)?;
     //  - Alice's 36 turned into 37 for Bob. The prover refuses that statement. The proof
     //    its algorithm computes when the refusal is skipped is uploaded in full.
     let alice_window = h.list(2, 2, 3)?;
@@ -166,48 +166,65 @@ fn scenario(h: &mut Harness) -> Result<(), String> {
     if h.ledger().is_spent(&nullifier(&bob, &bob_64)?) {
         return Err("Bob's note is already spent".into());
     }
-    let commit = |request: &TransitionRequest| Action::Commit(request.statement.operation_id);
     let held = "PQC nullifier is already spent or reserved";
-    let unproved = "PQC note proof: the proof does not verify";
-    let gates = vec![
-        h.gate(
-            "begin spending a note that a pending transition holds",
-            held,
-            h.encode(&Action::begin(rival))?,
-        )?,
-        h.gate(
-            "commit with one bit of the proof changed",
-            unproved,
-            h.encode(&commit(&damaged))?,
-        )?,
-        h.gate(
-            "commit of 37 for a note of 36, proved without the prover's own check",
-            unproved,
-            h.encode(&commit(&inflated))?,
-        )?,
-    ];
+    let gates = vec![h.gate(
+        "begin spending a note that a pending transition holds",
+        held,
+        h.encode(&Action::begin(rival))?,
+    )?];
     h.reject(gates)?;
-    for (label, request) in [
-        ("a damaged proof", &damaged),
-        ("36 turned into 37", &inflated),
-    ] {
-        let abort = Action::Abort(request.statement.operation_id);
-        h.accept(&format!("{label}: abort"), &abort)?;
-        h.abandoned.push(request.statement.operation_id);
-    }
-    // The ledger holds exactly what it held before the two were begun: every note,
+    //  - Both are committed. A commit whose proof has arrived in full is an accepted
+    //    transaction whatever the proof says: every validator checks the proof, and where
+    //    it does not verify the transition ends with nothing listed. The approval is used
+    //    up with it, so no validator can be made to check the same proof again.
+    let refused_commit =
+        h.commit_refused("a damaged proof", &damaged, &bob_window, &damaged_proof)?;
+    h.commit_refused("36 turned into 37", &inflated, &alice_window, &forged)?;
+    //  - Bob's honest payment again, with one byte added to its proof and that length
+    //    announced. It can begin because the refused commit released his note, and
+    //    because no validator sizes a circuit before a commit: the begin and the upload
+    //    are accepted like any other. At the commit the verifier finds that the relation
+    //    needs another length, and the transition ends like the two above.
+    let (exact, mut padded_proof) = prove_transfer(
+        &policy,
+        h.root(),
+        &bob_window,
+        &spent_by_bob,
+        &to_alice,
+        &mut OsRng,
+    )?;
+    padded_proof.push(0);
+    let padded = TransitionRequest::new(exact.statement, exact.basis, &padded_proof);
+    h.begin_and_upload("one byte more than the proof", &padded, &padded_proof)?;
+    h.commit_refused(
+        "one byte more than the proof",
+        &padded,
+        &bob_window,
+        &padded_proof,
+    )?;
+    //  - Bob's payment once more, begun and withdrawn after one chunk of its proof.
+    let (withdrawn, withdrawn_proof) = prove_transfer(
+        &policy,
+        h.root(),
+        &bob_window,
+        &spent_by_bob,
+        &to_alice,
+        &mut OsRng,
+    )?;
+    h.begin_and_withdraw("a payment that is withdrawn", &withdrawn, &withdrawn_proof)?;
+    // The ledger holds exactly what it held before the four were begun: every note,
     // nullifier, supply and receipt. Only its sequence moved on, which is why the
     // approvals given in between admit nothing any more.
     let (summary_after, contents_after) = (summary(h)?, h.ledger_contents()?);
     if contents_before != contents_after || summary_before == summary_after {
-        return Err("abandoning two transitions did not leave the ledger as it was".into());
+        return Err("four transitions that did not commit changed the ledger".into());
     }
     h.evidence.abandoned = Some(json!({
         "ledgerBefore": summary_before,
         "ledgerAfter": summary_after,
         "storedLedgerEqualExceptSequence": true,
     }));
-    h.read_back("two abandoned transitions", &unspent)?;
+    h.read_back("four transitions that did not commit", &unspent)?;
 
     // Refusals at one unchanged state.
     let (again, again_proof) = prove_transfer(
@@ -245,8 +262,8 @@ fn scenario(h: &mut Harness) -> Result<(), String> {
         },
         ..next.request.clone()
     };
-    let longer = TransitionRequest {
-        proof_len: next.request.proof_len + 1,
+    let oversized = TransitionRequest {
+        proof_len: MAX_PROOF_BYTES as u64 + 1,
         ..next.request.clone()
     };
     // The begin of Bob's payment as the quorum approves it now. The validators accept
@@ -255,6 +272,7 @@ fn scenario(h: &mut Harness) -> Result<(), String> {
     let approved = begin(&next.request)?;
     h.acceptable(&approved)?;
     let unapproved = "k-of-n DeFMI approval is invalid";
+    let stale = "transaction was built against a stale state root";
     let gates = vec![
         h.gate(
             "begin spending a spent note, valid in everything else",
@@ -272,9 +290,9 @@ fn scenario(h: &mut Harness) -> Result<(), String> {
             begin(&honest)?,
         )?,
         h.gate(
-            "proof length off by one",
-            "PQC note proof must have",
-            begin(&longer)?,
+            "a proof announced as one byte over the limit for one proof",
+            "PQC note proof may have at most",
+            begin(&oversized)?,
         )?,
         h.gate(
             "approval by two of the three needed",
@@ -297,12 +315,25 @@ fn scenario(h: &mut Harness) -> Result<(), String> {
             })?,
         )?,
         h.gate(
-            "an accepted begin of an abandoned transition under a new identifier",
-            "transaction was built against a stale state root",
-            with_approvals(&abandoned_begin, |approvals| {
+            "the accepted begin of a refused transition under a new identifier",
+            stale,
+            with_approvals(&refused_begin, |approvals| {
                 approvals.reverse();
                 Ok(())
             })?,
+        )?,
+        h.gate(
+            "the accepted commit of a refused proof under a new identifier",
+            stale,
+            with_approvals(&refused_commit, |approvals| {
+                approvals.reverse();
+                Ok(())
+            })?,
+        )?,
+        h.gate(
+            "abort of a transition that a refused commit ended",
+            "PQC note transition is not pending",
+            h.encode(&Action::Abort(damaged.statement.operation_id))?,
         )?,
         h.gate(
             "commit of nothing",
@@ -317,8 +348,12 @@ fn scenario(h: &mut Harness) -> Result<(), String> {
     ];
     h.reject(gates)?;
     h.replay(
-        "the accepted begin of an abandoned transition, unchanged",
-        &abandoned_begin,
+        "the accepted begin of a refused transition, unchanged",
+        &refused_begin,
+    )?;
+    h.replay(
+        "the accepted commit of a refused proof, unchanged",
+        &refused_commit,
     )?;
 
     // After all of that, Bob's payment of the note the damaged proof named goes through,

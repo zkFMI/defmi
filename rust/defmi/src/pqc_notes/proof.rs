@@ -16,9 +16,15 @@
 //! The hashes inside the proof are the wallet's own: both sides build their preimages from
 //! [`identity_prefix`] and the `OPENING_*` ranges.
 //!
-//! Not proved, and therefore still open: that an output's ciphertext decrypts to the opening
-//! it is published with (a sender can still make their own output unreadable), the wallet's
-//! rule that salts and secrets are nonzero, and every operation other than these two.
+//! Not proved, and therefore still open:
+//!
+//! - **Whom an output belongs to.** The proof shows that an output commitment opens to
+//!   some owner. It does not tie that owner to the key the note is sealed to, and it does
+//!   not show that the ciphertext holds the opening. A payer can therefore publish, in
+//!   place of a payment, an output that is their own or that nobody can open. A payee has
+//!   been paid only by a note that [`super::PqcNote::open`] opens with their own two keys.
+//! - The wallet's rule that salts and secrets are nonzero.
+//! - Every operation other than these two.
 
 use super::{
     delivery_context, identity, identity_prefix, policy_encoding, Digest512, NoteOpening,
@@ -297,6 +303,12 @@ pub fn verify(
 ) -> Result<(), String> {
     let relation = NoteRelation::new(statement, basis)?;
     zkfmi_voleith::verify(LEVEL, &relation, proof).map_err(refusal)
+}
+
+/// Refuses a statement that has no proved relation against this basis, without building
+/// a circuit. [`verify`] refuses every proof of a statement that this refuses.
+pub fn require_provable(statement: &TransitionStatement, basis: Basis<'_>) -> Result<(), String> {
+    NoteRelation::new(statement, basis).map(drop)
 }
 
 /// Size of the circuit a transition of this form is proved with.

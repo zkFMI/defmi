@@ -5,6 +5,8 @@
 //! wires are folded here, so public inputs cost nothing and the cores only ever see wires
 //! that depend on a secret.
 
+use zeroize::Zeroizing;
+
 /// What a circuit is replayed over.
 pub trait Core {
     type Wire: Copy;
@@ -131,10 +133,12 @@ impl Core for CountCore {
 }
 
 /// Evaluates the circuit on the prover's values and records every committed bit in order.
+/// The record's last buffer is wiped when it is dropped, however the evaluation ends; the
+/// smaller buffers it outgrew on the way are not.
 #[derive(Default)]
 pub(crate) struct PlainCore {
     pub shape: Shape,
-    pub bits: Vec<u8>,
+    pub bits: Zeroizing<Vec<u8>>,
     pub unsatisfied: bool,
     pub missing: bool,
 }

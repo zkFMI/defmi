@@ -8,7 +8,7 @@ use std::{
 
 use defmi::facility::QuorumAuthorizer;
 use defmi::governance::{public_development_keys_for_policy, GovernanceSigner};
-use defmi::pqc_notes::proof::{Recipient, SpentNote};
+use defmi::pqc_notes::proof::{self, Basis, Recipient, SpentNote, Window};
 use defmi::pqc_notes::{Digest512, NoteOpening, SpendingKey};
 use defmi_avalanche_vm::{
     research_pqc_notes::{
@@ -47,6 +47,7 @@ pub struct Evidence {
     outage: Option<OutageRecord>,
     openings: Vec<Opening>,
     readbacks: Vec<Readback>,
+    ended: Vec<Ended>,
     pub abandoned: Option<Value>,
     replays: Vec<Replay>,
     holdings: Vec<Holding>,
@@ -68,6 +69,19 @@ struct Transition {
     prove_seconds: f64,
     begin_to_commit_seconds: f64,
     commit_seconds: f64,
+}
+
+/// A transition that was begun and ended without committing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Ended {
+    label: String,
+    operation_id: Digest512,
+    /// "refused proof": its commit was accepted and the validators refused its proof.
+    /// "abort": it was aborted.
+    by: &'static str,
+    /// What the verifier says of the uploaded proof, where one was refused.
+    verifier_refusal: Option<String>,
 }
 
 /// One validator stopped while a proof was being uploaded, and started again.
@@ -200,8 +214,9 @@ pub struct Harness {
     pub live: Live,
     outage: Outage,
     committed: Vec<TransitionRequest>,
-    /// Operations that were begun and then abandoned: they must never have a receipt.
-    pub abandoned: Vec<Digest512>,
+    /// Operations that were begun and ended without committing, by a refused proof or
+    /// by an abort: they must never have a receipt.
+    abandoned: Vec<Digest512>,
     pub evidence: Evidence,
 }
 
@@ -411,6 +426,69 @@ impl Harness {
         let begun = self.accept(&format!("{label}: begin"), &Action::begin(request.clone()))?;
         self.upload(label, request, proof, 0..chunk_count(proof))?;
         Ok(begun)
+    }
+
+    /// Commits a transition whose whole proof is uploaded and does not verify. Every
+    /// validator accepts the commit as a transaction and ends the transition by it: no
+    /// receipt, no note, and what the transition held is free again. Returns the commit
+    /// as it was submitted.
+    pub fn commit_refused(
+        &mut self,
+        label: &str,
+        request: &TransitionRequest,
+        window: &[ListedNote],
+        proof: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let operation_id = request.statement.operation_id;
+        // What the verifier itself says of these bytes, outside any ledger.
+        let listed = Window {
+            start: window.first().ok_or("a window holds a note")?.position,
+            commitments: window.iter().map(|l| l.note.commitment).collect(),
+        };
+        let verifier_refusal = proof::verify(&request.statement, Basis::Transfer(&listed), proof)
+            .err()
+            .ok_or(format!("{label}: the proof verifies"))?;
+        let commit = self.accept(&format!("{label}: commit"), &Action::Commit(operation_id))?;
+        if self.ledger().receipt(&operation_id).is_some()
+            || self.ledger().uploaded_chunks(&operation_id).is_some()
+        {
+            return Err(format!(
+                "{label}: the local copy committed the transition or still holds it"
+            ));
+        }
+        self.end(label, operation_id, "refused proof", Some(verifier_refusal));
+        Ok(commit)
+    }
+
+    /// Begins a transition, uploads the first chunk of its proof, and aborts it.
+    pub fn begin_and_withdraw(
+        &mut self,
+        label: &str,
+        request: &TransitionRequest,
+        proof: &[u8],
+    ) -> Result<(), String> {
+        let operation_id = request.statement.operation_id;
+        self.accept(&format!("{label}: begin"), &Action::begin(request.clone()))?;
+        self.upload(label, request, proof, 0..1)?;
+        self.accept(&format!("{label}: abort"), &Action::Abort(operation_id))?;
+        self.end(label, operation_id, "abort", None);
+        Ok(())
+    }
+
+    fn end(
+        &mut self,
+        label: &str,
+        operation_id: Digest512,
+        by: &'static str,
+        verifier_refusal: Option<String>,
+    ) {
+        self.abandoned.push(operation_id);
+        self.evidence.ended.push(Ended {
+            label: label.to_string(),
+            operation_id,
+            by,
+            verifier_refusal,
+        });
     }
 
     /// Begin, every chunk, commit.
