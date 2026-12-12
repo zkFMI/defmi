@@ -1,10 +1,15 @@
 //! Size and time of the note proofs: one issuance, then transfers of the given shapes.
 //!
 //!   cargo run --release -p defmi --features pqc-notes-research --example pqc_note_measure \
-//!       -- <inputs>x<outputs>@<window notes>...
+//!       -- [--deployment <identifier>] <inputs>x<outputs>@<window notes>...
 //!
 //! Prints one JSON object per line. Times are wall-clock on whatever else the machine is
 //! doing; they are indicative, not a benchmark.
+//!
+//! The deployment's identifier is hashed in front of every secret, and public bytes that
+//! share a hash block with secret ones cost fewer gates than secret bytes do. The size of
+//! a proof therefore moves by a fraction of a percent with the length of the identifier:
+//! give the identifier of the deployment whose proofs are to be reproduced.
 
 use std::time::Instant;
 
@@ -62,9 +67,17 @@ fn measure(
 }
 
 fn main() {
+    let mut shapes: Vec<String> = std::env::args().skip(1).collect();
+    let deployment_id = if shapes.first().is_some_and(|flag| flag == "--deployment") {
+        assert!(shapes.len() >= 2, "--deployment <identifier>");
+        shapes.drain(..2).nth(1).unwrap()
+    } else {
+        "pqc-notes-measure".into()
+    };
+    println!("{{\"deployment\":{deployment_id:?}}}");
     let policy = DeploymentCryptoPolicy {
         version: Version::V1,
-        deployment_id: "pqc-notes-measure".into(),
+        deployment_id,
         mode: PqcMode::On,
     };
     let delivery = HybridKemKey::generate().expect("delivery key");
@@ -112,7 +125,7 @@ fn main() {
     );
     measure("issue", 0, &issue, Basis::Issue(&terms), &[], &[&issued]);
 
-    for shape in std::env::args().skip(1) {
+    for shape in shapes {
         let (counts, window_notes) = shape.split_once('@').expect("<inputs>x<outputs>@<window>");
         let (spent, created) = counts.split_once('x').expect("<inputs>x<outputs>");
         let (spent, created): (usize, usize) = (spent.parse().unwrap(), created.parse().unwrap());
