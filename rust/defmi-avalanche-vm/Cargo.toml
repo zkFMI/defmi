@@ -9,6 +9,8 @@ description = "Non-EVM Avalanche custom VM for QOMM and DeFMI"
 [features]
 default = []
 research-cocode = ["dep:zkfmi-cosnark-trial"]
+# Post-quantum notes with hash-only proofs, for a fresh PQC-on network.
+research-pqc-notes = ["defmi/pqc-notes-research"]
 
 [dependencies]
 zkpi-defmi-sdk = { path = "../zkpi-defmi-sdk" }

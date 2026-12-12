@@ -11,6 +11,8 @@ pub mod recovery;
 mod rejections;
 #[cfg(feature = "research-cocode")]
 pub mod research_cocode;
+#[cfg(feature = "research-pqc-notes")]
+pub mod research_pqc_notes;
 pub mod state;
 mod state_store;
 pub mod state_sync;

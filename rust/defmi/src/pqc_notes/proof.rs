@@ -21,9 +21,10 @@
 //! rule that salts and secrets are nonzero, and every operation other than these two.
 
 use super::{
-    identity, identity_prefix, policy_encoding, Digest512, NoteOpening, Operation, SpendingKey,
-    TransitionStatement, NULLIFIER_DOMAIN, OPENING_ASSET, OPENING_DOMAIN, OPENING_NULLIFIER_SECRET,
-    OPENING_OWNER, OPENING_SALT, OPENING_VALUE, SPENDING_KEY_DOMAIN,
+    delivery_context, identity, identity_prefix, policy_encoding, Digest512, NoteOpening,
+    Operation, SpendingKey, TransitionStatement, NULLIFIER_DOMAIN, OPENING_ASSET, OPENING_DOMAIN,
+    OPENING_NULLIFIER_SECRET, OPENING_OWNER, OPENING_SALT, OPENING_VALUE, SPENDING_KEY_DOMAIN,
+    VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
@@ -119,6 +120,117 @@ pub struct SpentNote<'a> {
     pub opening: &'a NoteOpening,
     pub spending_key: &'a SpendingKey,
     pub position: u64,
+}
+
+/// What a payee hands a payer: the commitment to their spending key and the public key
+/// notes for them are sealed to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Recipient {
+    pub owner: Digest512,
+    pub delivery_key: Vec<u8>,
+}
+
+/// A transition as its author holds it: the public statement and the openings of the notes
+/// it creates, in the order of the statement's outputs.
+pub struct Draft {
+    pub statement: TransitionStatement,
+    pub outputs: Vec<NoteOpening>,
+}
+
+/// States an issuance of `terms` as the given amounts to the given recipients.
+pub fn draft_issue(
+    policy: &DeploymentCryptoPolicy,
+    canonical_parent: [u8; 32],
+    operation_id: Digest512,
+    terms: &IssuanceTerms,
+    outputs: &[(u64, &Recipient)],
+    rng: &mut impl rand_core::CryptoRngCore,
+) -> Result<Draft, String> {
+    let operation = Operation::Issue {
+        issuance_authority: terms.authority(policy)?,
+    };
+    let context = (
+        canonical_parent,
+        operation_id,
+        Window::empty().root(policy)?,
+    );
+    draft(
+        policy,
+        context,
+        operation,
+        vec![],
+        terms.asset_id,
+        outputs,
+        rng,
+    )
+}
+
+/// States a transfer of `inputs`, all of one asset and listed in `window`, into the given
+/// amounts to the given recipients.
+pub fn draft_transfer(
+    policy: &DeploymentCryptoPolicy,
+    canonical_parent: [u8; 32],
+    operation_id: Digest512,
+    window: &Window,
+    inputs: &[SpentNote<'_>],
+    outputs: &[(u64, &Recipient)],
+    rng: &mut impl rand_core::CryptoRngCore,
+) -> Result<Draft, String> {
+    let asset_id = inputs
+        .first()
+        .ok_or("a PQC note transfer spends at least one note")?
+        .opening
+        .asset_id();
+    let nullifiers = inputs
+        .iter()
+        .map(|input| input.opening.nullifier(policy, input.spending_key))
+        .collect::<Result<_, _>>()?;
+    let context = (canonical_parent, operation_id, window.root(policy)?);
+    draft(
+        policy,
+        context,
+        Operation::Transfer,
+        nullifiers,
+        asset_id,
+        outputs,
+        rng,
+    )
+}
+
+fn draft(
+    policy: &DeploymentCryptoPolicy,
+    (canonical_parent, operation_id, membership_root): ([u8; 32], Digest512, Digest512),
+    operation: Operation,
+    nullifiers: Vec<Digest512>,
+    asset_id: [u8; 32],
+    outputs: &[(u64, &Recipient)],
+    rng: &mut impl rand_core::CryptoRngCore,
+) -> Result<Draft, String> {
+    let mut openings = Vec::with_capacity(outputs.len());
+    let mut notes = Vec::with_capacity(outputs.len());
+    for (index, (value, recipient)) in outputs.iter().enumerate() {
+        let index = u32::try_from(index).map_err(|_| "too many PQC note outputs")?;
+        let opening = NoteOpening::generate(asset_id, *value, recipient.owner, rng)?;
+        let sealed_under = delivery_context(policy, &operation_id, index)?;
+        notes.push(opening.seal(policy, &recipient.delivery_key, &sealed_under)?);
+        openings.push(opening);
+    }
+    let statement = TransitionStatement {
+        version: VERSION,
+        policy: policy.clone(),
+        canonical_parent,
+        membership_root,
+        operation_id,
+        operation,
+        nullifiers,
+        outputs: notes,
+        reservation_heads: Vec::new(),
+    };
+    statement.validate_syntax()?;
+    Ok(Draft {
+        statement,
+        outputs: openings,
+    })
 }
 
 /// Proves the transition. `inputs` are in the order of the statement's nullifiers and

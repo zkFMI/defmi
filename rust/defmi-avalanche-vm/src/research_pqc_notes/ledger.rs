@@ -1,0 +1,450 @@
+//! The state of the note ledger, its invariants and the four ways it changes.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
+};
+
+use defmi::pqc_notes::proof::{self, Basis, IssuanceTerms, Window, MAX_WINDOW_NOTES};
+use defmi::pqc_notes::{Digest512, PqcNote};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest, Sha256};
+use zkfmi_crypto::mode::{DeploymentCryptoPolicy, PqcMode};
+
+use super::{
+    action_digest, canonical_base64, sha512, BasisRequest, ProofChunk, TransitionRequest,
+    MAX_NOTES, MAX_PENDING_PROOF_BYTES, MAX_PENDING_TRANSITIONS, MAX_PROOF_BYTES,
+};
+
+const STATE_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:STATE:v1";
+const NOTE_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:NOTE:v1";
+
+/// What a committed transition left: where its notes are and which proof was checked.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NoteReceipt {
+    pub statement_digest: Digest512,
+    pub proof_sha512: Digest512,
+    /// Position of the transition's first output in the note list.
+    pub first_output: u64,
+    pub outputs: u32,
+}
+
+/// Proof bytes held between transactions. Shared, so that copying a state does not copy
+/// megabytes. Stored as canonical base64; the digest is computed when the bytes arrive.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct StoredChunk {
+    bytes: Arc<[u8]>,
+    sha512: Digest512,
+}
+
+impl StoredChunk {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            sha512: sha512(&bytes),
+            bytes: Arc::from(bytes),
+        }
+    }
+}
+
+impl Serialize for StoredChunk {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        canonical_base64::serialize(&self.bytes, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredChunk {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        canonical_base64::deserialize(deserializer).map(StoredChunk::new)
+    }
+}
+
+/// A note of the ledger. Notes never change once listed, and the state root is taken
+/// several times per transaction, so the digest of a note's encoding is computed once and
+/// kept beside it in memory. It is no part of the stored state.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(transparent)]
+pub(super) struct LedgerNote {
+    pub(super) note: PqcNote,
+    #[serde(skip)]
+    digest: OnceLock<[u8; 32]>,
+}
+
+impl LedgerNote {
+    fn digest(&self) -> [u8; 32] {
+        *self.digest.get_or_init(|| {
+            action_digest(NOTE_DOMAIN, &self.note).expect("a listed PQC note serializes")
+        })
+    }
+}
+
+impl From<PqcNote> for LedgerNote {
+    fn from(note: PqcNote) -> Self {
+        Self {
+            note,
+            digest: OnceLock::new(),
+        }
+    }
+}
+
+impl PartialEq for LedgerNote {
+    fn eq(&self, other: &Self) -> bool {
+        self.note == other.note
+    }
+}
+
+impl Eq for LedgerNote {}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PendingTransition {
+    pub(super) request: TransitionRequest,
+    pub(super) chunks: Vec<StoredChunk>,
+}
+
+impl PendingTransition {
+    fn validate_chunks(&self) -> Result<(), String> {
+        if self.chunks.len() > self.request.chunk_count()
+            || self
+                .chunks
+                .iter()
+                .enumerate()
+                .any(|(index, chunk)| chunk.bytes.len() != self.request.chunk_len(index))
+        {
+            return Err("pending PQC note proof has chunks its length does not allow".into());
+        }
+        Ok(())
+    }
+
+    fn proof(&self) -> Result<Vec<u8>, String> {
+        if self.chunks.len() != self.request.chunk_count() {
+            return Err("PQC note proof upload is incomplete".into());
+        }
+        let proof = self
+            .chunks
+            .iter()
+            .flat_map(|chunk| chunk.bytes.iter().copied())
+            .collect::<Vec<u8>>();
+        if proof.len() as u64 != self.request.proof_len
+            || sha512(&proof) != self.request.proof_sha512
+        {
+            return Err("uploaded PQC note proof differs from the digest that was approved".into());
+        }
+        Ok(proof)
+    }
+}
+
+enum OwnedBasis {
+    Issue(IssuanceTerms),
+    Transfer(Window),
+}
+
+impl OwnedBasis {
+    fn borrowed(&self) -> Basis<'_> {
+        match self {
+            OwnedBasis::Issue(terms) => Basis::Issue(terms),
+            OwnedBasis::Transfer(window) => Basis::Transfer(window),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResearchPqcNotesState {
+    /// Transactions this ledger has accepted.
+    #[serde(default)]
+    pub(super) sequence: u64,
+    /// Every note ever created, in order. A note's index is its position.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) notes: Vec<LedgerNote>,
+    /// Nullifiers of every note ever spent.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) nullifiers: BTreeSet<Digest512>,
+    /// Amount issued per asset, by hexadecimal asset identifier.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) supply: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) pending: BTreeMap<Digest512, PendingTransition>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) receipts: BTreeMap<Digest512, NoteReceipt>,
+}
+
+impl ResearchPqcNotesState {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn note_count(&self) -> u64 {
+        self.notes.len() as u64
+    }
+
+    /// Notes at `start .. start + count`, or `None` if the list does not hold them all.
+    pub fn notes(&self, start: u64, count: usize) -> Option<Vec<&PqcNote>> {
+        let start = usize::try_from(start).ok()?;
+        let listed = self.notes.get(start..start.checked_add(count)?)?;
+        Some(listed.iter().map(|listed| &listed.note).collect())
+    }
+
+    pub fn is_spent(&self, nullifier: &Digest512) -> bool {
+        self.nullifiers.contains(nullifier)
+    }
+
+    pub fn issued(&self, asset_id: &[u8; 32]) -> u64 {
+        self.supply
+            .get(&hex::encode(asset_id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn receipt(&self, operation_id: &Digest512) -> Option<&NoteReceipt> {
+        self.receipts.get(operation_id)
+    }
+
+    /// Chunks received so far for a pending transition.
+    pub fn uploaded_chunks(&self, operation_id: &Digest512) -> Option<usize> {
+        self.pending.get(operation_id).map(|p| p.chunks.len())
+    }
+
+    fn basis(&self, request: &TransitionRequest) -> Result<OwnedBasis, String> {
+        match request.basis {
+            BasisRequest::Issue { terms } => Ok(OwnedBasis::Issue(terms)),
+            BasisRequest::Transfer {
+                window_start,
+                window_notes,
+            } => {
+                let count = window_notes as usize;
+                let notes = self
+                    .notes(window_start, count)
+                    .filter(|_| (1..=MAX_WINDOW_NOTES).contains(&count))
+                    .ok_or("PQC membership window is not a run of the ledger's notes")?;
+                Ok(OwnedBasis::Transfer(Window {
+                    start: window_start,
+                    commitments: notes.iter().map(|note| note.commitment).collect(),
+                }))
+            }
+        }
+    }
+
+    /// Every invariant of the ledger. A state that passes can commit each of its pending
+    /// transitions as soon as its proof is complete and verifies.
+    pub fn validate(&self, policy: Option<&DeploymentCryptoPolicy>) -> Result<(), String> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let policy = policy
+            .filter(|policy| policy.mode == PqcMode::On)
+            .ok_or("PQC notes exist only on a PQC-on deployment")?;
+        let unbound = Digest512::from_bytes([0; 64]);
+
+        let mut commitments = BTreeSet::new();
+        for LedgerNote { note, .. } in &self.notes {
+            note.validate_syntax()?;
+            if !commitments.insert(note.commitment) {
+                return Err("PQC note ledger repeats a commitment".into());
+            }
+        }
+        let mut spent: BTreeSet<_> = self.nullifiers.iter().copied().collect();
+        if spent.contains(&unbound) {
+            return Err("PQC note ledger holds an unbound nullifier".into());
+        }
+        if self.supply.iter().any(|(asset, amount)| {
+            *amount == 0
+                || asset.len() != 64
+                || hex::decode(asset).map_or(true, |bytes| hex::encode(bytes) != *asset)
+        }) {
+            return Err("PQC note supply is not canonical".into());
+        }
+
+        // The receipts account for every note exactly once.
+        let mut created: Vec<_> = self
+            .receipts
+            .values()
+            .map(|receipt| (receipt.first_output, u64::from(receipt.outputs)))
+            .collect();
+        created.sort_unstable();
+        let mut next = 0u64;
+        for (first, outputs) in created {
+            if first != next || outputs == 0 {
+                return Err("PQC note receipts do not account for the note list".into());
+            }
+            next += outputs;
+        }
+        if next != self.note_count() {
+            return Err("PQC note receipts do not account for the note list".into());
+        }
+
+        let (mut reserved_bytes, mut reserved_notes) = (0usize, self.notes.len());
+        let mut supply = self.supply.clone();
+        for (operation_id, pending) in &self.pending {
+            let request = &pending.request;
+            if request.statement.operation_id != *operation_id
+                || request.statement.policy != *policy
+                || self.receipts.contains_key(operation_id)
+            {
+                return Err("pending PQC note transition is misfiled or already committed".into());
+            }
+            let expected = proof::proof_len(&request.statement, self.basis(request)?.borrowed())?;
+            if request.proof_len != expected as u64 || expected > MAX_PROOF_BYTES {
+                return Err(format!(
+                    "PQC note proof must have {expected} bytes and at most {MAX_PROOF_BYTES}"
+                ));
+            }
+            pending.validate_chunks()?;
+            if request
+                .statement
+                .nullifiers
+                .iter()
+                .any(|n| !spent.insert(*n))
+            {
+                return Err("PQC nullifier is already spent or reserved".into());
+            }
+            if request
+                .statement
+                .outputs
+                .iter()
+                .any(|note| !commitments.insert(note.commitment))
+            {
+                return Err("PQC output commitment already exists or is reserved".into());
+            }
+            if let BasisRequest::Issue { terms } = request.basis {
+                let total = supply.entry(hex::encode(terms.asset_id)).or_default();
+                *total = total
+                    .checked_add(terms.amount)
+                    .ok_or("PQC note supply would overflow")?;
+            }
+            reserved_bytes += expected;
+            reserved_notes += request.statement.outputs.len();
+        }
+        if self.pending.len() > MAX_PENDING_TRANSITIONS
+            || reserved_bytes > MAX_PENDING_PROOF_BYTES
+            || reserved_notes > MAX_NOTES
+        {
+            return Err("PQC note ledger is at capacity".into());
+        }
+        Ok(())
+    }
+
+    /// Commits to everything above. Notes and proof bytes enter through their digests.
+    pub(crate) fn root_digest(&self) -> [u8; 32] {
+        let pending: BTreeMap<_, _> = self
+            .pending
+            .iter()
+            .map(|(operation_id, pending)| {
+                let chunks: Vec<_> = pending
+                    .chunks
+                    .iter()
+                    .map(|chunk| (chunk.sha512, chunk.bytes.len()))
+                    .collect();
+                (operation_id, (&pending.request, chunks))
+            })
+            .collect();
+        let rest = serde_json::to_vec(&(
+            self.sequence,
+            &self.nullifiers,
+            &self.supply,
+            pending,
+            &self.receipts,
+        ))
+        .expect("validated PQC note state serializes");
+        let mut hash = Sha256::new();
+        hash.update(STATE_DOMAIN);
+        hash.update(self.note_count().to_be_bytes());
+        for note in &self.notes {
+            hash.update(note.digest());
+        }
+        hash.update((rest.len() as u64).to_be_bytes());
+        hash.update(rest);
+        hash.finalize().into()
+    }
+
+    pub(super) fn begin(
+        &mut self,
+        request: TransitionRequest,
+        parent: [u8; 32],
+        policy: Option<&DeploymentCryptoPolicy>,
+    ) -> Result<(), String> {
+        let operation_id = request.statement.operation_id;
+        if request.statement.canonical_parent != parent {
+            return Err("PQC note transition was stated against another parent state".into());
+        }
+        if self.pending.contains_key(&operation_id) || self.receipts.contains_key(&operation_id) {
+            return Err("PQC note operation was already begun or committed".into());
+        }
+        self.pending.insert(
+            operation_id,
+            PendingTransition {
+                request,
+                chunks: Vec::new(),
+            },
+        );
+        self.validate(policy).inspect_err(|_| {
+            self.pending.remove(&operation_id);
+        })
+    }
+
+    pub(super) fn append(&mut self, chunk: ProofChunk) -> Result<(), String> {
+        let pending = self
+            .pending
+            .get_mut(&chunk.operation_id)
+            .ok_or("PQC note transition is not pending")?;
+        let index = pending.chunks.len();
+        if chunk.index as usize != index
+            || index >= pending.request.chunk_count()
+            || chunk.data.len() != pending.request.chunk_len(index)
+        {
+            return Err("PQC note proof chunk is out of order or has the wrong length".into());
+        }
+        pending.chunks.push(StoredChunk::new(chunk.data));
+        Ok(())
+    }
+
+    pub(super) fn commit(&mut self, operation_id: &Digest512) -> Result<(), String> {
+        let pending = self
+            .pending
+            .get(operation_id)
+            .ok_or("PQC note transition is not pending")?;
+        let request = &pending.request;
+        let basis = self.basis(request)?;
+        proof::verify(&request.statement, basis.borrowed(), &pending.proof()?)?;
+
+        let issued = match &basis {
+            OwnedBasis::Issue(terms) => {
+                let total = self
+                    .issued(&terms.asset_id)
+                    .checked_add(terms.amount)
+                    .ok_or("PQC note supply would overflow")?;
+                Some((hex::encode(terms.asset_id), total))
+            }
+            OwnedBasis::Transfer(_) => None,
+        };
+        let receipt = NoteReceipt {
+            statement_digest: request.statement.digest()?,
+            proof_sha512: request.proof_sha512,
+            first_output: self.note_count(),
+            outputs: request.statement.outputs.len() as u32,
+        };
+        let pending = self
+            .pending
+            .remove(operation_id)
+            .expect("the transition was pending above");
+        self.notes.extend(
+            pending
+                .request
+                .statement
+                .outputs
+                .into_iter()
+                .map(LedgerNote::from),
+        );
+        self.nullifiers.extend(pending.request.statement.nullifiers);
+        self.supply.extend(issued);
+        self.receipts.insert(*operation_id, receipt);
+        Ok(())
+    }
+
+    pub(super) fn abort(&mut self, operation_id: &Digest512) -> Result<(), String> {
+        self.pending
+            .remove(operation_id)
+            .map(drop)
+            .ok_or_else(|| "PQC note transition is not pending".into())
+    }
+}

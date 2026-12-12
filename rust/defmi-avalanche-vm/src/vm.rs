@@ -1049,6 +1049,25 @@ impl QommVm {
                 )
                 .map_err(RpcFailure::Application)
             }
+            #[cfg(feature = "research-pqc-notes")]
+            query if crate::research_pqc_notes::QUERY_METHODS.contains(&query) => {
+                let guard = self.inner.read().await;
+                let runtime = guard
+                    .as_ref()
+                    .ok_or_else(|| RpcFailure::Application("VM is not initialized".into()))?;
+                let accepted = &runtime.last_accepted;
+                let result = accepted
+                    .state
+                    .research_pqc_notes
+                    .query(query, &params)
+                    .map_err(RpcFailure::InvalidParams)?;
+                Ok(json!({
+                    "stateRoot": hex::encode(accepted.state.root()),
+                    "acceptedHeight": accepted.block.height,
+                    "blockID": accepted.id.to_string(),
+                    "result": result,
+                }))
+            }
             "defmivm.txStatus" => self.transaction_status(&params).await,
             issue if issue.starts_with("defmivm.issue") => {
                 let transaction =

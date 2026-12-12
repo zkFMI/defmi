@@ -465,6 +465,12 @@ pub struct State {
         skip_serializing_if = "crate::research_cocode::ResearchCoCodeState::is_empty"
     )]
     pub research_cocode: crate::research_cocode::ResearchCoCodeState,
+    #[cfg(feature = "research-pqc-notes")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::research_pqc_notes::ResearchPqcNotesState::is_empty"
+    )]
+    pub research_pqc_notes: crate::research_pqc_notes::ResearchPqcNotesState,
     #[serde(default)]
     pub assets: BTreeMap<String, AssetRecord>,
     #[serde(default)]
@@ -624,6 +630,9 @@ impl State {
                     .validate_for_deployment_crypto(policy)?;
             }
         }
+        #[cfg(feature = "research-pqc-notes")]
+        self.research_pqc_notes
+            .validate(self.deployment_crypto_policy.as_ref())?;
         if self
             .application_states
             .iter()
@@ -1228,6 +1237,11 @@ impl State {
             hash.update(b"research-cocode:v1");
             hash.update(self.research_cocode.root_digest());
         }
+        #[cfg(feature = "research-pqc-notes")]
+        if !self.research_pqc_notes.is_empty() {
+            hash.update(b"research-pqc-notes:v1");
+            hash.update(self.research_pqc_notes.root_digest());
+        }
         for (asset_id, record) in &self.assets {
             hash.update(
                 serde_json::to_vec(&json!([
@@ -1629,6 +1643,21 @@ mod tests {
         .contains("not an allowed DeFMI issue method"));
         assert_eq!(state, State::default());
         assert_eq!(state.root(), before_root);
+    }
+
+    #[cfg(not(feature = "research-pqc-notes"))]
+    #[test]
+    fn default_build_rejects_pqc_note_transactions() {
+        for method in [
+            "defmivm.issueResearchPqcNoteBegin",
+            "defmivm.issueResearchPqcNoteProofChunk",
+            "defmivm.issueResearchPqcNoteCommit",
+            "defmivm.issueResearchPqcNoteAbort",
+        ] {
+            assert!(TransactionEnvelope::new(method, serde_json::json!({}))
+                .expect_err("PQC note methods must be absent from the default envelope allowlist")
+                .contains("not an allowed DeFMI issue method"));
+        }
     }
 
     #[test]

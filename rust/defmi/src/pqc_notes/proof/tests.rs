@@ -463,6 +463,66 @@ fn transfer_needs_the_owner_the_listed_note_and_equal_value() {
 }
 
 #[test]
+fn a_drafted_transition_is_proved_and_read_by_its_recipients() {
+    let (alice, bob) = (Party::new(), Party::new());
+    let payee = |party: &Party| Recipient {
+        owner: party.key.commitment(&policy()).unwrap(),
+        delivery_key: party.delivery.public_key(),
+    };
+    let terms = IssuanceTerms {
+        asset_id: GOLD,
+        amount: 100,
+    };
+    let issued = draft_issue(
+        &policy(),
+        [1; 32],
+        operation_id(),
+        &terms,
+        &[(100, &payee(&alice))],
+        &mut OsRng,
+    )
+    .unwrap();
+    let outputs: Vec<_> = issued.outputs.iter().collect();
+    let basis = Basis::Issue(&terms);
+    let proof = prove(&issued.statement, basis, &[], &outputs).unwrap();
+    verify(&issued.statement, basis, &proof).unwrap();
+
+    // Alice spends what she reads from the published statement, not what the issuer kept.
+    let context = delivery_context(&policy(), &operation_id(), 0).unwrap();
+    let held = issued.statement.outputs[0]
+        .open(&policy(), &alice.delivery, &alice.key, &context)
+        .unwrap();
+    let listed = Window {
+        start: 0,
+        commitments: vec![issued.statement.outputs[0].commitment],
+    };
+    let spent = [input(&held, &alice.key, 0)];
+    let second = Digest512::from_bytes([8; 64]);
+    let moved = draft_transfer(
+        &policy(),
+        [2; 32],
+        second,
+        &listed,
+        &spent,
+        &[(64, &payee(&bob)), (36, &payee(&alice))],
+        &mut OsRng,
+    )
+    .unwrap();
+    let outputs: Vec<_> = moved.outputs.iter().collect();
+    let basis = Basis::Transfer(&listed);
+    let proof = prove(&moved.statement, basis, &spent, &outputs).unwrap();
+    verify(&moved.statement, basis, &proof).unwrap();
+    for (index, (party, value)) in [(&bob, 64), (&alice, 36)].into_iter().enumerate() {
+        let context = delivery_context(&policy(), &second, index as u32).unwrap();
+        let received = moved.statement.outputs[index]
+            .open(&policy(), &party.delivery, &party.key, &context)
+            .unwrap();
+        assert_eq!((received.asset_id(), received.value()), (GOLD, value));
+    }
+    assert!(draft_transfer(&policy(), [2; 32], second, &listed, &[], &[], &mut OsRng).is_err());
+}
+
+#[test]
 fn only_issue_and_transfer_have_a_relation() {
     let alice = Party::new();
     let note = alice.note(GOLD, 5);

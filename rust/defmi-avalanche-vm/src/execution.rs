@@ -1210,6 +1210,10 @@ pub(crate) fn execute(
         "defmivm.issueResearchCoCodeCommit" => {
             crate::research_cocode::commit_settlement(state, params, authorizer)
         }
+        #[cfg(feature = "research-pqc-notes")]
+        method if crate::research_pqc_notes::METHODS.contains(&method) => {
+            crate::research_pqc_notes::execute(method, state, params, authorizer)
+        }
         method => Err(format!(
             "{method} has no Rust consensus executor in this build"
         )),
@@ -1224,16 +1228,26 @@ fn require_supported_deployment_crypto_path(state: &State, method: &str) -> Resu
     {
         return Ok(());
     }
-    #[cfg(feature = "research-cocode")]
     const PQC_ON_SUPPORTED_METHODS: &[&str] = &[
+        #[cfg(feature = "research-cocode")]
         "defmivm.issueResearchCoCodePolicy",
+        #[cfg(feature = "research-cocode")]
         "defmivm.issueResearchCoCodeBook",
+        #[cfg(feature = "research-cocode")]
         "defmivm.issueResearchCoCodeProofBegin",
+        #[cfg(feature = "research-cocode")]
         "defmivm.issueResearchCoCodeProofChunk",
+        #[cfg(feature = "research-cocode")]
         "defmivm.issueResearchCoCodeCommit",
+        #[cfg(feature = "research-pqc-notes")]
+        "defmivm.issueResearchPqcNoteBegin",
+        #[cfg(feature = "research-pqc-notes")]
+        "defmivm.issueResearchPqcNoteProofChunk",
+        #[cfg(feature = "research-pqc-notes")]
+        "defmivm.issueResearchPqcNoteCommit",
+        #[cfg(feature = "research-pqc-notes")]
+        "defmivm.issueResearchPqcNoteAbort",
     ];
-    #[cfg(not(feature = "research-cocode"))]
-    const PQC_ON_SUPPORTED_METHODS: &[&str] = &[];
 
     if PQC_ON_SUPPORTED_METHODS.contains(&method) {
         Ok(())
@@ -7152,6 +7166,18 @@ mod tests {
         #[cfg(not(feature = "research-cocode"))]
         assert!(
             require_supported_deployment_crypto_path(&on, "defmivm.issueResearchCoCodePolicy")
+                .is_err()
+        );
+
+        #[cfg(feature = "research-pqc-notes")]
+        for method in crate::research_pqc_notes::METHODS {
+            require_supported_deployment_crypto_path(&on, method)
+                .expect("every PQC note transaction is enabled under PQC-on");
+            assert!(require_supported_deployment_crypto_path(&on, &format!("{method}x")).is_err());
+        }
+        #[cfg(not(feature = "research-pqc-notes"))]
+        assert!(
+            require_supported_deployment_crypto_path(&on, "defmivm.issueResearchPqcNoteBegin")
                 .is_err()
         );
 
