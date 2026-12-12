@@ -320,7 +320,9 @@ The code of December 2026 (`zkfmi-voleith`, `pqc_notes::proof`,
 was written. Neither approved host could be reached on the morning of
 2026-12-12, so it was built and tested on a macOS/arm64 laptop, and the
 five-validator acceptance above ran there. Later that day the gate ran through
-`make remote-test` on `omenx_ubuntu_zerotier`, at commit `8119e26`:
+`make remote-test` on `omenx_ubuntu_zerotier`, at commit `8119e26` for the
+first six rows and at the commit after it, which changed documents only, for
+the last two:
 
 | Command | Result on the remote Linux host |
 | --- | --- |
@@ -330,6 +332,8 @@ five-validator acceptance above ran there. Later that day the gate ran through
 | `cargo test -p defmi --test notes --test recipient_delivery` | 21 and 1 passed |
 | `cargo clippy -p defmi --features pqc-notes-research --lib --tests -- -D warnings` | no warnings |
 | `cargo clippy -p zkfmi-voleith --lib --tests -- -D warnings` | no warnings |
+| `cargo test --workspace`, default features | 400 passed, none failed or ignored |
+| `cargo test -p defmi-avalanche-vm --features research-cocode,research-pqc-notes --lib`, the note ledger and the allowlist test | builds with both research features; 5 and 1 passed |
 
 Each `cargo` there was run as `env -u MP_SPDZ_ROOT cargo …`. With the
 container's configured engine root, the build script of the `qomm-mpc`
