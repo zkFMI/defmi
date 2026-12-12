@@ -19,7 +19,59 @@ use super::{
 const STATE_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:STATE:v1";
 const NOTE_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:NOTE:v1";
 
-/// What a committed transition left: where its notes are and which proof was checked.
+mod cb58_tx_id {
+    use crate::id::Id;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::str::FromStr as _;
+
+    pub fn serialize<S: Serializer>(id: &[u8; 32], serializer: S) -> Result<S::Ok, S::Error> {
+        if *id == [0u8; 32] {
+            serializer.serialize_str("")
+        } else {
+            serializer.serialize_str(&Id(*id).to_cb58())
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 32], D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.is_empty() {
+            return Ok([0u8; 32]);
+        }
+        Id::from_str(&text)
+            .map(|id| id.0)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+mod hex_root {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(root: &[u8; 32], serializer: S) -> Result<S::Ok, S::Error> {
+        if *root == [0u8; 32] {
+            serializer.serialize_str("")
+        } else {
+            serializer.serialize_str(&hex::encode(root))
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 32], D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.is_empty() {
+            return Ok([0u8; 32]);
+        }
+        let bytes = hex::decode(&text).map_err(serde::de::Error::custom)?;
+        bytes
+            .try_into()
+            .map_err(|_| serde::de::Error::custom("root must be 32 bytes"))
+    }
+}
+
+fn is_zero_bytes(bytes: &[u8; 32]) -> bool {
+    *bytes == [0u8; 32]
+}
+
+/// What a committed transition left: where its notes are, which proof was checked,
+/// and the exact commit-specific finality metadata preserved across state-sync.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NoteReceipt {
@@ -28,6 +80,23 @@ pub struct NoteReceipt {
     /// Position of the transition's first output in the note list.
     pub first_output: u64,
     pub outputs: u32,
+    /// Consensus block height at which the commit transaction was applied.
+    #[serde(default)]
+    pub committed_height: u64,
+    /// CB58 transaction ID of the commit transaction, preserved across state-sync.
+    #[serde(
+        default,
+        skip_serializing_if = "is_zero_bytes",
+        with = "cb58_tx_id"
+    )]
+    pub committed_tx_id: [u8; 32],
+    /// Canonical state root immediately before the commit transaction ran.
+    #[serde(
+        default,
+        skip_serializing_if = "is_zero_bytes",
+        with = "hex_root"
+    )]
+    pub committed_before_root: [u8; 32],
 }
 
 /// Proof bytes held between transactions. Shared, so that copying a state does not copy
@@ -531,7 +600,14 @@ impl ResearchPqcNotesState {
     /// moves on, so the approval that reached the check cannot reach it a second time.
     /// Checking a proof is the one expensive step of this ledger, and a refusal that left
     /// the state as it was could be asked for again and again with the same approved bytes.
-    pub(super) fn commit(&mut self, operation_id: &Digest512, timestamp: u64) -> Result<(), String> {
+    pub(super) fn commit(
+        &mut self,
+        operation_id: &Digest512,
+        timestamp: u64,
+        committed_height: u64,
+        committed_tx_id: [u8; 32],
+        committed_before_root: [u8; 32],
+    ) -> Result<(), String> {
         let pending = self
             .pending
             .get(operation_id)
@@ -557,6 +633,9 @@ impl ResearchPqcNotesState {
             proof_sha512: request.proof_sha512,
             first_output: self.note_count(),
             outputs: request.statement.outputs.len() as u32,
+            committed_height,
+            committed_tx_id,
+            committed_before_root,
         };
         let verdict = pending
             .proof()

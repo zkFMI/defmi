@@ -991,6 +991,9 @@ pub(crate) fn execute(
     transaction: &TransactionEnvelope,
     authorizer: &QuorumAuthorizer,
     timestamp: u64,
+    block_height: u64,
+    transaction_id: [u8; 32],
+    before_root: [u8; 32],
     application: &dyn crate::application::ApplicationRuntime,
 ) -> Result<[u8; 32], String> {
     require_supported_deployment_crypto_path(state, &transaction.method)?;
@@ -1212,7 +1215,16 @@ pub(crate) fn execute(
         }
         #[cfg(feature = "research-pqc-notes")]
         method if crate::research_pqc_notes::METHODS.contains(&method) => {
-            crate::research_pqc_notes::execute(method, state, params, authorizer, timestamp)
+            crate::research_pqc_notes::execute(
+                method,
+                state,
+                params,
+                authorizer,
+                timestamp,
+                block_height,
+                transaction_id,
+                before_root,
+            )
         }
         method => Err(format!(
             "{method} has no Rust consensus executor in this build"

@@ -85,6 +85,9 @@ pub(crate) fn execute(
     params: &Map<String, Value>,
     authorizer: &QuorumAuthorizer,
     timestamp: u64,
+    block_height: u64,
+    transaction_id: [u8; 32],
+    before_root: [u8; 32],
 ) -> Result<[u8; 32], String> {
     let action = Action::decode(method, params)?;
     let statement = action.approval_statement()?;
@@ -97,9 +100,13 @@ pub(crate) fn execute(
                 .begin(*request, parent, policy.as_ref(), timestamp)?;
         }
         Action::Chunk(chunk) => state.research_pqc_notes.append(chunk)?,
-        Action::Commit(operation_id) => state
-            .research_pqc_notes
-            .commit(&operation_id, timestamp)?,
+        Action::Commit(operation_id) => state.research_pqc_notes.commit(
+            &operation_id,
+            timestamp,
+            block_height,
+            transaction_id,
+            before_root,
+        )?,
         Action::Abort(operation_id) => state.research_pqc_notes.abort(&operation_id)?,
     }
     let ledger = &mut state.research_pqc_notes;

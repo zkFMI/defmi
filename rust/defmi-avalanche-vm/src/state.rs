@@ -1149,6 +1149,17 @@ impl State {
         timestamp: u64,
         application: &dyn crate::application::ApplicationRuntime,
     ) -> Result<TransitionReceipt, String> {
+        self.apply_with_application_at_height(bytes, authorizer, timestamp, 0, application)
+    }
+
+    pub fn apply_with_application_at_height(
+        &mut self,
+        bytes: &[u8],
+        authorizer: &QuorumAuthorizer,
+        timestamp: u64,
+        block_height: u64,
+        application: &dyn crate::application::ApplicationRuntime,
+    ) -> Result<TransitionReceipt, String> {
         if self.deployment_crypto_policy.as_ref() != authorizer.deployment_crypto_policy() {
             return Err("state deployment crypto policy differs from governance authority".into());
         }
@@ -1160,8 +1171,16 @@ impl State {
         }
         let before_root = self.root();
         let mut next = self.clone();
-        let statement =
-            execution::execute(&mut next, &transaction, authorizer, timestamp, application)?;
+        let statement = execution::execute(
+            &mut next,
+            &transaction,
+            authorizer,
+            timestamp,
+            block_height,
+            transaction_id.0,
+            before_root,
+            application,
+        )?;
         next.applied_transactions.insert(transaction_id.0);
         next.transition_count = next
             .transition_count

@@ -95,6 +95,17 @@ impl Node {
         let key = shared::derive(&keys, KEY_SHARES_LABEL, 8 * KEY_BYTES).map_err(refusal)?;
         Ok(Self { keys, key })
     }
+
+    /// Reconstruct one venue node from its own persisted common-key vector.
+    /// Each node holds ONLY its own `keys` entry; no node holds another node's keys.
+    pub fn from_common_keys(keys: Vec<Option<[u8; 32]>>) -> Result<Self, String> {
+        Self::new(keys)
+    }
+
+    /// Export this single node's common-key vector for local encrypted/0600 storage.
+    pub fn common_keys(&self) -> &[Option<[u8; 32]>] {
+        &self.keys
+    }
 }
 
 impl Drop for Node {

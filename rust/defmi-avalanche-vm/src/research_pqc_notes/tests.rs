@@ -848,6 +848,9 @@ fn the_ledger_stops_at_its_capacity_and_fits_one_stored_document() {
                 proof_sha512: fresh_id(),
                 first_output: position,
                 outputs: 1,
+                committed_height: 0,
+                committed_tx_id: [0u8; 32],
+                committed_before_root: [0u8; 32],
             },
         );
         ledger.nullifiers.insert(fresh_id());

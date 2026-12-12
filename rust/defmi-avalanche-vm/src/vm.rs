@@ -731,10 +731,11 @@ impl QommVm {
         for transaction in &candidate.block.transactions {
             receipts.push(
                 state
-                    .apply_with_application(
+                    .apply_with_application_at_height(
                         transaction,
                         &authorizer,
                         candidate.block.timestamp as u64,
+                        candidate.block.height,
                         self.application.as_ref(),
                     )
                     .map_err(invalid)?,
@@ -2678,6 +2679,7 @@ impl Vm for QommVm {
             let block_timestamp = now_seconds().map_err(internal)?.max(parent.block.timestamp);
             let mut transactions = Vec::new();
             let mut receipts = Vec::new();
+            let block_height = parent.block.height.saturating_add(1);
             while transactions.len() < MAX_TRANSACTIONS {
                 let Some(bytes) = runtime.mempool.pop_front() else {
                     break;
@@ -2686,10 +2688,11 @@ impl Vm for QommVm {
                     .and_then(|transaction| transaction.id())
                     .map_err(internal)?;
                 runtime.pending.remove(&id);
-                match state.apply_with_application(
+                match state.apply_with_application_at_height(
                     &bytes,
                     &runtime.authorizer,
                     block_timestamp as u64,
+                    block_height,
                     self.application.as_ref(),
                 ) {
                     Ok(receipt) => {
