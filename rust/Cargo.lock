@@ -1107,6 +1107,7 @@ dependencies = [
  "zeroize",
  "zkfmi-crypto 0.1.0 (git+https://github.com/zkFMI/zkfmi-crypto.git?rev=9f95ffc0bb3206517ffadb70223f2ebbcad5e908)",
  "zkfmi-measure",
+ "zkfmi-voleith",
  "zkfmi-zk",
  "zkpi",
  "zkpi-committee",

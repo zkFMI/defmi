@@ -40,6 +40,7 @@ zkfmi-zk = { git = "https://github.com/zkFMI/zkpi.git", rev = "ec0e4f67c632b0c20
 zkpi = { git = "https://github.com/zkFMI/zkpi.git", rev = "ec0e4f67c632b0c2038776fdcb007c32be11436c" }
 zkpi-proofs = { git = "https://github.com/zkFMI/zkpi.git", rev = "ec0e4f67c632b0c2038776fdcb007c32be11436c" }
 defmi = { path = "defmi" }
+zkfmi-voleith = { path = "zkfmi-voleith" }
 qomm-dsl = { git = "https://github.com/zkFMI/zkpi.git", rev = "ec0e4f67c632b0c2038776fdcb007c32be11436c" }
 qomm-sim = { git = "https://github.com/zkFMI/zkpi.git", rev = "ec0e4f67c632b0c2038776fdcb007c32be11436c" }
 zkfmi-measure = { git = "https://github.com/zkFMI/zkpi.git", rev = "ec0e4f67c632b0c2038776fdcb007c32be11436c" }

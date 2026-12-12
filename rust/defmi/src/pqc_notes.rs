@@ -6,10 +6,15 @@
 //! No state-application API or caller-supplied `verified` flag is provided here.
 //! In particular, anonymous spends expose nullifiers, never source note IDs or
 //! membership indices. The new proved relation must retain that privacy boundary.
+//!
+//! [`proof`] holds the relations that are proved so far: issuance and transfer.
+
+pub mod proof;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sha2::{Digest, Sha512};
+use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeSet;
+use std::ops::Range;
 use zeroize::Zeroizing;
 use zkfmi_crypto::{
     mode::{DeploymentCryptoPolicy, PqcMode},
@@ -24,6 +29,17 @@ pub const MAX_RESERVATIONS_PER_TRANSITION: usize = 8;
 // (64), and recipient spending-key commitment (64). These bytes are PRIVATE witness material;
 // this constant does not introduce a public serialization of an opening.
 pub const NOTE_OPENING_BYTES: usize = 32 + 8 + 64 + 64 + 64;
+// Where each field sits in the private opening. The wallet and the proof both read these.
+const OPENING_ASSET: Range<usize> = 0..32;
+const OPENING_VALUE: Range<usize> = 32..40;
+const OPENING_SALT: Range<usize> = 40..104;
+const OPENING_NULLIFIER_SECRET: Range<usize> = 104..168;
+const OPENING_OWNER: Range<usize> = 168..232;
+
+const OPENING_DOMAIN: &[u8] = b"DEFMI:PQC-NOTE-OPENING:v1";
+const NULLIFIER_DOMAIN: &[u8] = b"DEFMI:PQC-NOTE-NULLIFIER:v1";
+const SPENDING_KEY_DOMAIN: &[u8] = b"DEFMI:PQC-NOTE-SPENDING-KEY:v1";
+const DELIVERY_DOMAIN: &[u8] = b"DEFMI:PQC-NOTE-DELIVERY:v1";
 
 /// Recipient-local spend authority, separate from delivery decryption and the
 /// sender-known opening. Never send this key with an output note. A sender
@@ -45,11 +61,7 @@ impl SpendingKey {
 
     /// Shared with a prospective sender, not published in the anonymous spend.
     pub fn commitment(&self, policy: &DeploymentCryptoPolicy) -> Result<Digest512, String> {
-        identity(
-            b"DEFMI:PQC-NOTE-SPENDING-KEY:v1",
-            policy,
-            self.secret.as_ref(),
-        )
+        identity(SPENDING_KEY_DOMAIN, policy, self.secret.as_ref())
     }
 }
 
@@ -69,19 +81,19 @@ impl NoteOpening {
     ) -> Result<Self, String> {
         recipient_spending_commitment.require_nonzero()?;
         let mut bytes = Zeroizing::new([0; NOTE_OPENING_BYTES]);
-        bytes[..32].copy_from_slice(&asset_id);
-        bytes[32..40].copy_from_slice(&value.to_be_bytes());
-        rng.try_fill_bytes(&mut bytes[40..168])
+        bytes[OPENING_ASSET].copy_from_slice(&asset_id);
+        bytes[OPENING_VALUE].copy_from_slice(&value.to_be_bytes());
+        rng.try_fill_bytes(&mut bytes[OPENING_SALT.start..OPENING_NULLIFIER_SECRET.end])
             .map_err(|_| "PQC note randomness unavailable")?;
-        bytes[168..232].copy_from_slice(recipient_spending_commitment.as_bytes());
+        bytes[OPENING_OWNER].copy_from_slice(recipient_spending_commitment.as_bytes());
         Self::from_private_bytes(bytes)
     }
 
     fn from_private_bytes(bytes: Zeroizing<[u8; NOTE_OPENING_BYTES]>) -> Result<Self, String> {
-        if bytes[..32] == [0; 32]
-            || bytes[40..104] == [0; 64]
-            || bytes[104..168] == [0; 64]
-            || bytes[168..232] == [0; 64]
+        if bytes[OPENING_ASSET] == [0; 32]
+            || bytes[OPENING_SALT] == [0; 64]
+            || bytes[OPENING_NULLIFIER_SECRET] == [0; 64]
+            || bytes[OPENING_OWNER] == [0; 64]
         {
             return Err("invalid private PQC opening".into());
         }
@@ -89,17 +101,23 @@ impl NoteOpening {
     }
 
     pub fn asset_id(&self) -> [u8; 32] {
-        self.bytes[..32].try_into().expect("fixed asset width")
+        self.bytes[OPENING_ASSET]
+            .try_into()
+            .expect("fixed asset width")
     }
 
     pub fn value(&self) -> u64 {
-        u64::from_be_bytes(self.bytes[32..40].try_into().expect("fixed value width"))
+        u64::from_be_bytes(
+            self.bytes[OPENING_VALUE]
+                .try_into()
+                .expect("fixed value width"),
+        )
     }
 
     /// SHA-512 over the length-delimited domain, exact deployment policy and
     /// all 232 private bytes. This same preimage must be computed IN the proof.
     pub fn commitment(&self, policy: &DeploymentCryptoPolicy) -> Result<Digest512, String> {
-        identity(b"DEFMI:PQC-NOTE-OPENING:v1", policy, self.bytes.as_ref())
+        identity(OPENING_DOMAIN, policy, self.bytes.as_ref())
     }
 
     /// Independent domain, full commitment, nullifier secret and recipient-only
@@ -113,9 +131,9 @@ impl NoteOpening {
         self.require_spending_key(policy, spending_key)?;
         let mut body = Zeroizing::new([0; 192]);
         body[..64].copy_from_slice(self.commitment(policy)?.as_bytes());
-        body[64..128].copy_from_slice(&self.bytes[104..168]);
+        body[64..128].copy_from_slice(&self.bytes[OPENING_NULLIFIER_SECRET]);
         body[128..].copy_from_slice(spending_key.secret.as_ref());
-        identity(b"DEFMI:PQC-NOTE-NULLIFIER:v1", policy, body.as_ref())
+        identity(NULLIFIER_DOMAIN, policy, body.as_ref())
     }
 
     fn require_spending_key(
@@ -123,7 +141,7 @@ impl NoteOpening {
         policy: &DeploymentCryptoPolicy,
         spending_key: &SpendingKey,
     ) -> Result<(), String> {
-        if spending_key.commitment(policy)?.as_bytes() != &self.bytes[168..232] {
+        if spending_key.commitment(policy)?.as_bytes() != &self.bytes[OPENING_OWNER] {
             return Err("PQC spending key does not own the opening".into());
         }
         Ok(())
@@ -236,21 +254,57 @@ fn require_policy(policy: &DeploymentCryptoPolicy) -> Result<(), String> {
     Ok(())
 }
 
+/// The exact policy bytes every identity of this note family is computed under.
+fn policy_encoding(policy: &DeploymentCryptoPolicy) -> Result<Vec<u8>, String> {
+    require_policy(policy)?;
+    Ok(policy.encode().map_err(|_| "PQC note policy encoding")?)
+}
+
+/// Everything an identity hashes before its body: the length-delimited domain and policy
+/// encoding, and the length of the body. A proof computes the same hash from these bytes.
+fn identity_prefix(domain: &[u8], policy_encoding: &[u8], body_len: usize) -> Vec<u8> {
+    let mut prefix = Vec::with_capacity(24 + domain.len() + policy_encoding.len());
+    prefix.extend((domain.len() as u64).to_be_bytes());
+    prefix.extend(domain);
+    prefix.extend((policy_encoding.len() as u64).to_be_bytes());
+    prefix.extend(policy_encoding);
+    prefix.extend((body_len as u64).to_be_bytes());
+    prefix
+}
+
 fn identity(
     domain: &[u8],
     policy: &DeploymentCryptoPolicy,
     body: &[u8],
 ) -> Result<Digest512, String> {
-    require_policy(policy)?;
-    let policy = policy.encode().map_err(|_| "PQC note policy encoding")?;
     let mut hash = Sha512::new();
-    hash.update((domain.len() as u64).to_be_bytes());
-    hash.update(domain);
-    hash.update((policy.len() as u64).to_be_bytes());
-    hash.update(policy);
-    hash.update((body.len() as u64).to_be_bytes());
+    hash.update(identity_prefix(
+        domain,
+        &policy_encoding(policy)?,
+        body.len(),
+    ));
     hash.update(body);
     Ok(Digest512(hash.finalize().into()))
+}
+
+/// The 32-byte context an output of a transition is sealed under. Both sides derive it from
+/// what the transition itself publishes, so a recipient needs nothing else to try a note.
+pub fn delivery_context(
+    policy: &DeploymentCryptoPolicy,
+    operation_id: &Digest512,
+    output: u32,
+) -> Result<[u8; 32], String> {
+    let mut body = [0u8; 68];
+    body[..64].copy_from_slice(operation_id.as_bytes());
+    body[64..].copy_from_slice(&output.to_be_bytes());
+    let mut hash = Sha256::new();
+    hash.update(identity_prefix(
+        DELIVERY_DOMAIN,
+        &policy_encoding(policy)?,
+        body.len(),
+    ));
+    hash.update(body);
+    Ok(hash.finalize().into())
 }
 
 /// Public note commitment and authenticated encrypted opening. No owner name,
@@ -365,6 +419,8 @@ pub enum Operation {
     Issue {
         issuance_authority: Digest512,
     },
+    /// A holder spends notes and creates notes of the same asset and total value.
+    Transfer,
     Reserve {
         mandate: Digest512,
     },
@@ -435,6 +491,7 @@ impl TransitionStatement {
         }
         match &self.operation {
             Operation::Issue { issuance_authority } => issuance_authority.require_nonzero()?,
+            Operation::Transfer => {}
             Operation::Reserve { mandate } => mandate.require_nonzero()?,
             Operation::Claim { claim_id } => claim_id.require_nonzero()?,
             Operation::Release { reservation_id, .. } => reservation_id.require_nonzero()?,

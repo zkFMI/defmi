@@ -28,11 +28,12 @@ avalanche = ["dep:openssl", "dep:dekyx-core", "zkfmi-crypto/tls"]
 public-audit = ["dep:qomm-batch-audit"]
 # Separate fresh-network note family. Enabling its wire types is not proof
 # availability or permission to accept a transition without verification.
-pqc-notes-research = ["zkfmi-crypto/private-proof-witness"]
+pqc-notes-research = ["zkfmi-crypto/private-proof-witness", "dep:zkfmi-voleith"]
 
 [dependencies]
 qomm-batch-audit = { git = "https://github.com/zkFMI/zkpi.git", rev = "12c4407dab771572a40f3e6e516f4e35f48218f0", optional = true }
 zkfmi-crypto.workspace = true
+zkfmi-voleith = { workspace = true, optional = true }
 zeroize = { version = "1.8", features = ["alloc"] }
 dekyx-core = { workspace = true, optional = true }
 clear_on_drop = { version = "0.2.5", features = ["no_cc"], optional = true }
@@ -66,6 +67,10 @@ merlin.workspace = true
 ed25519-dalek.workspace = true
 bulletproofs.workspace = true
 tempfile = "3"
+
+[[example]]
+name = "pqc_note_measure"
+required-features = ["pqc-notes-research"]
 
 [[bench]]
 name = "settle"
