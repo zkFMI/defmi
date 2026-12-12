@@ -37,8 +37,11 @@ enrollment.
 ## Consensus execution boundary
 
 Every state transition first requires exact equality between the state's policy
-and the governance authority's policy. Under a fresh `mode: "on"` research
-build, the executor is closed to these converted methods only:
+and the governance authority's policy. Under a fresh `mode: "on"` deployment
+the executor admits only the methods of the research features the VM was built
+with.
+
+Built with `research-cocode`:
 
 - `defmivm.issueResearchCoCodePolicy`
 - `defmivm.issueResearchCoCodeBook`
@@ -46,12 +49,23 @@ build, the executor is closed to these converted methods only:
 - `defmivm.issueResearchCoCodeProofChunk`
 - `defmivm.issueResearchCoCodeCommit`
 
-Names are matched exactly. Established or similarly named methods fail closed.
-The research policy must use the query-agreement-v2 protocol, carry a canonical
-lowercase SHA-512 roster pin, and use the same deployment ID as genesis. The
-default build contains none of the research methods. Policy-free deployments
-retain their established hybrid-governance behavior, while fresh `mode: "off"`
-deployments retain the established executor surface with Ed25519 governance.
+Built with `research-pqc-notes` (the note ledger of
+[PQC_NOTES_RESEARCH.md](PQC_NOTES_RESEARCH.md)):
+
+- `defmivm.issueResearchPqcNoteBegin`
+- `defmivm.issueResearchPqcNoteProofChunk`
+- `defmivm.issueResearchPqcNoteCommit`
+- `defmivm.issueResearchPqcNoteAbort`
+
+Names are matched exactly. Established or similarly named methods fail closed:
+on the note acceptance network of 2026-12-12 all five validators refused
+`defmivm.issueNoteSettlement` for that reason. The CoCode research policy must
+use the query-agreement-v2 protocol, carry a canonical lowercase SHA-512 roster
+pin, and use the same deployment ID as genesis. The default build contains none
+of the research methods, so a default-build `mode: "on"` deployment accepts no
+transaction. Policy-free deployments retain their established
+hybrid-governance behavior, while fresh `mode: "off"` deployments retain the
+established executor surface with Ed25519 governance.
 
 ## Acceptance driver
 
