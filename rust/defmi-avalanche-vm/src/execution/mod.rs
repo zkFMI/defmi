@@ -522,5 +522,4 @@ mod cross_domain_tests;
 mod participant_tests;
 
 #[cfg(test)]
-#[cfg(test)]
 mod tests;

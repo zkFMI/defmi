@@ -1663,8 +1663,8 @@ fn canonical_state_snapshot(
                         defmi::cross_domain::LegStatus::Armed => "armed",
                         _ => unreachable!(),
                     };
-                    let arm_expired = accepted_at > record.prepare.arm_deadline;
-                    let claim_expired = accepted_at > record.prepare.claim_deadline;
+                    let arm_deadline_passed = accepted_at > record.prepare.arm_deadline;
+                    let claim_deadline_passed = accepted_at > record.prepare.claim_deadline;
                     let peer_refunded = matches!(
                         record.peer_finality,
                         Some(defmi::cross_domain::PeerFinality::Refunded(_))
@@ -1683,8 +1683,8 @@ fn canonical_state_snapshot(
                         "armDeadline": record.prepare.arm_deadline,
                         "claimDeadline": record.prepare.claim_deadline,
                         "refundAfter": record.prepare.refund_after,
-                        "armExpired": arm_expired,
-                        "claimExpired": claim_expired,
+                        "armDeadlinePassed": arm_deadline_passed,
+                        "claimDeadlinePassed": claim_deadline_passed,
                         "refundableByTime": refundable_by_time,
                         "peerFinality": record.peer_finality,
                         "remotePrepareReceipt": record.remote_prepare_receipt.map(hex::encode),
@@ -3998,12 +3998,32 @@ mod tests {
         };
         state.cross_domain_local_domain = Some(local.clone());
         state.cross_domain.peer_finality_required = true;
+        let member_signer =
+            zkfmi_crypto::hybrid::signature::HybridSigner::generate().expect("member key");
+        let member_record = zkfmi_crypto::key::KeyRecord {
+            participant_id: zkfmi_crypto::key::ParticipantId::new("validator-1").unwrap(),
+            key_id: zkfmi_crypto::key::KeyId::new("validator-1-k1").unwrap(),
+            suite: zkfmi_crypto::suite::Suite::new(zkfmi_crypto::suite::SuiteId::Ed25519MlDsa65),
+            key_version: 1,
+            purpose: zkfmi_crypto::key::KeyPurpose::Attestation,
+            public_key: zkfmi_crypto::traits::Signer::public_key(&member_signer),
+            not_before: 1,
+            not_after: 10_000,
+            revoked_at: None,
+            rotation_proof: None,
+            dekyx_binding: None,
+        };
         let committee = defmi::cross_domain::Committee {
             domain: remote.clone(),
             epoch: 2,
-            quorum_weight: 2,
-            members: Vec::new(),
+            quorum_weight: 1,
+            members: vec![defmi::cross_domain::CommitteeMember {
+                member_id: [8; 32],
+                key: member_record,
+                weight: 1,
+            }],
         };
+        committee.validate().expect("valid committee");
         state.cross_domain_committees.insert(
             crate::state::cross_domain_committee_key(&remote.id(), committee.epoch),
             committee,
@@ -4025,10 +4045,11 @@ mod tests {
             claim_transfer_digest: [20; 32],
             refund_transfer_digest: [21; 32],
             arm_deadline: 100,
-            claim_deadline: 200,
-            refund_after: 150,
+            claim_deadline: 150,
+            refund_after: 200,
             release_condition: [22; 32],
         };
+        leg.validate().expect("valid prepare leg");
         state.cross_domain.legs.insert(
             leg.local_leg_id,
             defmi::cross_domain::LegRecord {
@@ -4051,20 +4072,23 @@ mod tests {
             "defmivm.crossDomainOpsStatus",
             &json!({}),
             42,
-            160,
+            210,
             Id([77; 32]),
         )
         .unwrap_or_else(|_| panic!("crossDomainOpsStatus failed"));
 
         assert_eq!(ops["acceptedHeight"], 42);
-        assert_eq!(ops["acceptedAt"], 160);
+        assert_eq!(ops["acceptedAt"], 210);
         assert_eq!(ops["peerFinalityRequired"], true);
         assert_eq!(ops["committees"].as_array().unwrap().len(), 1);
         assert_eq!(ops["committees"][0]["epoch"], 2);
+        assert_eq!(ops["committees"][0]["memberCount"], 1);
         assert_eq!(ops["status"]["armed"], 1);
         let pending = ops["pendingEscrows"].as_array().unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0]["status"], "armed");
+        assert_eq!(pending[0]["armDeadlinePassed"], true);
+        assert_eq!(pending[0]["claimDeadlinePassed"], true);
         assert!(pending[0]["peerFinality"].get("armed").is_some());
         // Armed legs with PeerFinality::Armed must NOT be marked refundableByTime even past refund_after!
         assert_eq!(pending[0]["refundableByTime"], false);
