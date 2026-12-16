@@ -31,7 +31,7 @@ public-audit = ["dep:qomm-batch-audit"]
 pqc-notes-research = ["zkfmi-crypto/private-proof-witness", "dep:zkfmi-voleith"]
 
 [dependencies]
-qomm-batch-audit = { git = "https://github.com/zkFMI/zkpi.git", rev = "93734983b85c3a163dcfd1e7ce5cbc44f0911cf1", optional = true }
+qomm-batch-audit = { git = "https://github.com/zkFMI/zkpi.git", rev = "12d95d0af285701d3154c23bdd55a291488e259e", optional = true }
 zkfmi-crypto.workspace = true
 zkfmi-voleith = { workspace = true, optional = true }
 zeroize = { version = "1.8", features = ["alloc"] }

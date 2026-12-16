@@ -371,7 +371,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-use http::*;
-#[allow(unused_imports)]
-use snapshot_core::*;
+use http::RpcFailure;
+#[cfg(test)]
+use http::{rpc_error, status_without_receipt};
+use snapshot_core::{canonical_state_snapshot, snapshot_id};

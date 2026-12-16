@@ -71,8 +71,7 @@ pub use claims::{
     DelegatedNoteSettlementOrder, EscrowClaimSpend, NoteClaim, NoteClaimKind,
     NoteClaimMaterialization,
 };
-#[allow(unused_imports)]
-use notes::{canonical, digest, nonzero};
+use notes::{digest, nonzero};
 pub use notes::{
     note_ring_root, note_spend_dimensions_are_canonical, CsdIssuerControl, CsdIssuerControlKind,
     CsdIssuerDefinition, NoteIssuance, NoteOutput, NoteSettlementOrder, NoteSpend, MAX_NOTE_RING,

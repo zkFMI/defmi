@@ -66,15 +66,25 @@ mod rpc;
 mod types;
 
 pub use client_trait::AvalancheClient;
-#[allow(unused_imports)]
-use encode::*;
+use encode::{
+    account_binding_json, admission_advance_json, admission_batch_json, admission_committee_json,
+    admission_lanes_json, approval_json, asset_json, credit_amendment_json, credit_control_json,
+    credit_grant_json, credit_transition_json, csd_issuer_control_json, csd_issuer_json,
+    entity_approval_json, guarantor_json, mandate_control_json, mandate_reservation_json,
+    mandate_reservation_transition_json, mpc_service_json, no_fill_evidence_json,
+    note_claim_materialization_json, note_issuance_json, note_order_json, note_product_batch_json,
+    note_product_no_fill_release_json, note_product_order_json, note_product_release_json,
+    note_reservation_escrow_json, opening_json, order_json, participant_control_json,
+    participant_key_rotation_json, participant_service_binding_json, product_batch_json,
+    product_order_json, product_release_json, product_settlement_evidence_json,
+    register_participant_json, registry_configuration_json, reservation_authorization_json,
+    reservation_escrow_json, settlement_verifier_json, standing_mandate_json,
+    standing_note_pool_allocation_json, standing_note_pool_registration_json,
+};
 pub use facility_bridge::FacilityAvalancheBridge;
 pub use note_bridge::AvalancheNoteBridge;
-#[allow(unused_imports)]
-use rpc::*;
 pub use rpc::{AvalancheRpcClient, PublicEvmRpcClient};
-#[allow(unused_imports)]
-use types::*;
+use types::{result_hex32, result_object};
 pub use types::{
     AcceptedTransition, CanonicalAdmissionCursor, CanonicalApplicationReservation, CanonicalAsset,
     CanonicalCreditFacility, CanonicalCreditHold, CanonicalCsdIssuer, CanonicalGuarantor,

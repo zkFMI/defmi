@@ -531,7 +531,6 @@ mod tests;
 
 #[cfg(test)]
 use ops::ensure_policy_matches_fresh_deployment;
-#[allow(unused_imports)]
 use ops::{action_digest, book_key, sha512_hex, validate_hex_128, validate_id, validate_receipt};
 pub(crate) use ops::{
     append_proof_chunk, begin_proof, commit_settlement, register_book, register_policy,
