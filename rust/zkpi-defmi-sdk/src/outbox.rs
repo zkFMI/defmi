@@ -448,6 +448,10 @@ impl ParticipantOutbox {
 
     fn save(&self, record: &OutboxRecord) -> Result<(), String> {
         record.validate()?;
+        let encoded = serde_json::to_vec(record).map_err(|error| error.to_string())?;
+        if encoded.len() > MAX_RECORD_BYTES {
+            return Err("outbox record exceeds size limit".into());
+        }
         let path = self.path(&record.tx_id)?;
         let temporary = path.with_extension("tmp");
         let mut file = OpenOptions::new()
@@ -458,7 +462,7 @@ impl ParticipantOutbox {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&temporary)
             .map_err(|error| error.to_string())?;
-        file.write_all(&serde_json::to_vec(record).map_err(|error| error.to_string())?)
+        file.write_all(&encoded)
             .and_then(|()| file.sync_all())
             .map_err(|error| error.to_string())?;
         fs::rename(temporary, path).map_err(|error| error.to_string())?;
