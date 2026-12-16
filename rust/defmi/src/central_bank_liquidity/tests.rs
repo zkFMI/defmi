@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn id(byte: u8) -> [u8; 32] {

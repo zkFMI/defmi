@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::application::oclob_manifest_v1;
 use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;

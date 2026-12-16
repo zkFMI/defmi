@@ -28,6 +28,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run clippy (experimental research-pqc-notes)
         run: cargo clippy -p defmi-avalanche-vm --features research-pqc-notes --all-targets --locked -- -D warnings
+      - name: Run clippy (experimental research-cocode)
+        run: cargo clippy -p defmi-avalanche-vm --features research-cocode --all-targets --locked -- -D warnings
       - name: Run tests (default production features)
         run: cargo test --workspace --release --locked
       - name: Run experimental PQC note tests

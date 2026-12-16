@@ -75,7 +75,8 @@ pub use claims::{
 use notes::{canonical, digest, nonzero};
 pub use notes::{
     note_ring_root, note_spend_dimensions_are_canonical, CsdIssuerControl, CsdIssuerControlKind,
-    CsdIssuerDefinition, NoteIssuance, NoteOutput, NoteSettlementOrder, NoteSpend,
+    CsdIssuerDefinition, NoteIssuance, NoteOutput, NoteSettlementOrder, NoteSpend, MAX_NOTE_RING,
+    MIN_NOTE_RING,
 };
 pub use pools::{
     standing_note_pool_delegation_digest, standing_note_pool_id, NoteReservationEscrow,

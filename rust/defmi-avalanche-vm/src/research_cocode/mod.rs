@@ -524,8 +524,20 @@ impl ProofUploadRecord {
     }
 }
 
+mod ops;
 mod state;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+use ops::ensure_policy_matches_fresh_deployment;
+#[allow(unused_imports)]
+use ops::{action_digest, book_key, sha512_hex, validate_hex_128, validate_id, validate_receipt};
+pub(crate) use ops::{
+    append_proof_chunk, begin_proof, commit_settlement, register_book, register_policy,
+};
+pub use ops::{
+    approval_json, encode_begin_transaction, encode_book_transaction, encode_chunk_transaction,
+    encode_commit_transaction, encode_policy_transaction,
+};
 pub use state::ResearchCoCodeState;

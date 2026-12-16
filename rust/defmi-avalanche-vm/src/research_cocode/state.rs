@@ -8,7 +8,7 @@ pub struct ResearchCoCodeState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     books: BTreeMap<String, ResearchBookRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    uploads: BTreeMap<String, ProofUploadRecord>,
+    pub(super) uploads: BTreeMap<String, ProofUploadRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     receipts: BTreeMap<String, SettlementReceipt>,
 }
@@ -405,5 +405,56 @@ impl ResearchCoCodeState {
         self.uploads.remove(&expected.operation_id);
         self.receipts.insert(expected.operation_id, receipt.clone());
         Ok(receipt)
+    }
+}
+
+#[cfg(test)]
+impl ResearchCoCodeState {
+    pub(crate) fn persistence_fixture(proof: &[u8]) -> Self {
+        const DEPLOYMENT: &str = "persistence-fixture-deployment";
+        const BOOK: &str = "persistence-fixture-book";
+        const OPERATION: &str = "persistence-fixture-operation";
+        let initial_commitment = "11".repeat(64);
+        let mut state = Self::default();
+        state
+            .insert_policy(DeploymentPolicy::native_v1(DEPLOYMENT))
+            .expect("fixture policy");
+        state
+            .insert_book(ResearchBookGenesis::new(
+                DEPLOYMENT,
+                BOOK,
+                [
+                    AccountAssetHandle::new("asset-seller-account", "traded-asset"),
+                    AccountAssetHandle::new("asset-buyer-account", "traded-asset"),
+                    AccountAssetHandle::new("cash-buyer-account", "cash-asset"),
+                    AccountAssetHandle::new("cash-seller-account", "cash-asset"),
+                ],
+                initial_commitment.clone(),
+            ))
+            .expect("fixture book");
+        let manifest = ProofManifest::from_proof(
+            SettlementStatement {
+                deployment_id: DEPLOYMENT.into(),
+                book_id: BOOK.into(),
+                operation_id: OPERATION.into(),
+                sequence: 1,
+                before_commitment: initial_commitment,
+                after_commitment: "22".repeat(64),
+                no_fill: false,
+            },
+            proof,
+        )
+        .expect("fixture manifest");
+        state.begin(manifest.clone()).expect("fixture begin");
+        for index in 0..manifest.chunk_count {
+            state
+                .append(
+                    ProofChunkUpload::from_proof(&manifest, proof, index)
+                        .expect("fixture proof chunk"),
+                )
+                .expect("fixture append");
+        }
+        state.validate().expect("fixture state");
+        state
     }
 }
