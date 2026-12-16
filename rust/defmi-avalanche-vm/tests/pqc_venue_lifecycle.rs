@@ -1,4 +1,4 @@
-#![cfg(feature = "research-pqc-notes")]
+#![cfg(feature = "pqc-notes")]
 //! End-to-end DeFMI VM test driving the full post-quantum note lifecycle through
 //! mainline `defmivm.issuePqcNote*` transactions:
 //!   1. Issue (securities + cash)

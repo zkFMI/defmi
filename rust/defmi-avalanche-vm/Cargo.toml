@@ -7,10 +7,12 @@ publish = false
 description = "Non-EVM Avalanche custom VM for QOMM and DeFMI"
 
 [features]
-default = []
+default = ["pqc-notes"]
 research-cocode = ["dep:zkfmi-cosnark-trial"]
-# Opt-in experimental post-quantum notes with hash-only proofs (4,096-note cap; unaudited).
-research-pqc-notes = ["defmi/pqc-notes-research"]
+# Production post-quantum hash-only (VOLEitH) notes on PqcMode::On deployments (4,096-note window).
+pqc-notes = ["defmi/pqc-notes"]
+# Backward-compatible feature alias for callers previously opting in via `research-pqc-notes`.
+research-pqc-notes = ["pqc-notes"]
 
 [dependencies]
 zkpi-defmi-sdk = { path = "../zkpi-defmi-sdk" }
@@ -55,4 +57,4 @@ required-features = ["research-cocode"]
 [[bin]]
 name = "pqc-notes-acceptance"
 path = "src/bin/pqc-notes-acceptance/main.rs"
-required-features = ["research-pqc-notes"]
+required-features = ["pqc-notes"]

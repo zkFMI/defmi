@@ -57,19 +57,68 @@ fn default_build_rejects_research_transactions_without_changing_state() {
     assert_eq!(state.root(), before_root);
 }
 
-#[cfg(not(feature = "research-pqc-notes"))]
+#[cfg(not(feature = "pqc-notes"))]
 #[test]
-fn default_build_rejects_pqc_note_transactions() {
+fn opt_out_build_rejects_pqc_note_transactions() {
     for method in [
+        "defmivm.issuePqcNoteBegin",
+        "defmivm.issuePqcNoteProofChunk",
+        "defmivm.issuePqcNoteCommit",
+        "defmivm.issuePqcNoteAbort",
         "defmivm.issueResearchPqcNoteBegin",
         "defmivm.issueResearchPqcNoteProofChunk",
         "defmivm.issueResearchPqcNoteCommit",
         "defmivm.issueResearchPqcNoteAbort",
     ] {
         assert!(TransactionEnvelope::new(method, serde_json::json!({}))
-            .expect_err("PQC note methods must be absent from the default envelope allowlist")
+            .expect_err("PQC note methods must be absent when pqc-notes feature is disabled")
             .contains("not an allowed DeFMI issue method"));
     }
+}
+
+#[cfg(feature = "pqc-notes")]
+#[test]
+fn default_build_enables_pqc_note_methods_but_rejects_non_empty_state_under_pqc_off() {
+    use zkfmi_crypto::{
+        mode::{DeploymentCryptoPolicy, PqcMode},
+        suite::Version,
+    };
+
+    for method in [
+        "defmivm.issuePqcNoteBegin",
+        "defmivm.issuePqcNoteProofChunk",
+        "defmivm.issuePqcNoteCommit",
+        "defmivm.issuePqcNoteAbort",
+    ] {
+        TransactionEnvelope::new(method, serde_json::json!({}))
+            .expect("PQC note production method must be enabled in default build");
+    }
+
+    let empty = State::default();
+    empty
+        .research_pqc_notes
+        .validate(None)
+        .expect("empty PQC note state is allowed on legacy deployments");
+    let off = DeploymentCryptoPolicy {
+        version: Version::V1,
+        deployment_id: "pqc-off-policy-check".into(),
+        mode: PqcMode::Off,
+    };
+    empty
+        .research_pqc_notes
+        .validate(Some(&off))
+        .expect("empty PQC note state is allowed on PQC-off deployments");
+
+    let non_empty: crate::research_pqc_notes::ResearchPqcNotesState =
+        serde_json::from_str(r#"{"sequence":1}"#).expect("decode non-empty PQC notes state");
+    assert!(non_empty
+        .validate(None)
+        .expect_err("non-empty PQC note state must be rejected on legacy deployments")
+        .contains("PQC-on"));
+    assert!(non_empty
+        .validate(Some(&off))
+        .expect_err("non-empty PQC note state must be rejected on PQC-off deployments")
+        .contains("PQC-on"));
 }
 
 #[test]

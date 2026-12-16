@@ -24,13 +24,15 @@ jobs:
         run: cargo metadata --locked --format-version 1 > /dev/null
       - name: Check formatting
         run: cargo fmt --all --check
-      - name: Run clippy (default production features)
+      - name: Run clippy (default production features, PQC notes enabled)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Run clippy (experimental research-pqc-notes)
-        run: cargo clippy -p defmi-avalanche-vm --features research-pqc-notes --all-targets --locked -- -D warnings
+      - name: Check minimal no-default-features build (PQC-notes opt-out)
+        run: |
+          cargo check -p defmi --no-default-features --locked
+          cargo clippy -p defmi-avalanche-vm --no-default-features --all-targets --locked -- -D warnings
       - name: Run clippy (experimental research-cocode)
         run: cargo clippy -p defmi-avalanche-vm --features research-cocode --all-targets --locked -- -D warnings
-      - name: Run tests (default production features)
+      - name: Run tests (default production features, PQC notes enabled)
         run: cargo test --workspace --release --locked
-      - name: Run experimental PQC note tests
-        run: cargo test -p defmi -p defmi-avalanche-vm --features defmi/pqc-notes-research,defmi-avalanche-vm/research-pqc-notes --release --locked
+      - name: Run tests (defmi-avalanche-vm --no-default-features opt-out)
+        run: cargo test -p defmi-avalanche-vm --no-default-features --release --locked

@@ -106,7 +106,7 @@ use product_reserve::*;
 use product_settlement::*;
 
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(not(feature = "research-pqc-notes"), allow(unused_variables))]
+#[cfg_attr(not(feature = "pqc-notes"), allow(unused_variables))]
 pub(crate) fn execute(
     state: &mut State,
     transaction: &TransactionEnvelope,
@@ -357,7 +357,7 @@ pub(crate) fn execute(
         "defmivm.issueResearchCoCodeCommit" => {
             crate::research_cocode::commit_settlement(state, params, authorizer)
         }
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         method if crate::research_pqc_notes::METHODS.contains(&method) => {
             crate::research_pqc_notes::execute(
                 method,
@@ -396,21 +396,21 @@ fn require_supported_deployment_crypto_path(state: &State, method: &str) -> Resu
         #[cfg(feature = "research-cocode")]
         "defmivm.issueResearchCoCodeCommit",
         "defmivm.issueApplication",
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         "defmivm.issuePqcNoteBegin",
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         "defmivm.issuePqcNoteProofChunk",
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         "defmivm.issuePqcNoteCommit",
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         "defmivm.issuePqcNoteAbort",
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         "defmivm.issueResearchPqcNoteBegin",
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         "defmivm.issueResearchPqcNoteProofChunk",
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         "defmivm.issueResearchPqcNoteCommit",
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         "defmivm.issueResearchPqcNoteAbort",
     ];
 

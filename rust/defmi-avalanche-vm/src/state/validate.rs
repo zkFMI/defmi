@@ -115,7 +115,7 @@ impl State {
                     .validate_for_deployment_crypto(policy)?;
             }
         }
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         self.research_pqc_notes
             .validate(self.deployment_crypto_policy.as_ref())?;
         if self

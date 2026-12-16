@@ -468,7 +468,7 @@ pub struct State {
         skip_serializing_if = "crate::research_cocode::ResearchCoCodeState::is_empty"
     )]
     pub research_cocode: crate::research_cocode::ResearchCoCodeState,
-    #[cfg(feature = "research-pqc-notes")]
+    #[cfg(feature = "pqc-notes")]
     #[serde(
         default,
         skip_serializing_if = "crate::research_pqc_notes::ResearchPqcNotesState::is_empty"

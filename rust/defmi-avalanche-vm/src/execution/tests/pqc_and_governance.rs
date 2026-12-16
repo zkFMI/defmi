@@ -40,13 +40,13 @@ fn fresh_pqc_on_transaction_allowlist_is_exact_and_fail_closed() {
         require_supported_deployment_crypto_path(&on, "defmivm.issueResearchCoCodePolicy").is_err()
     );
 
-    #[cfg(feature = "research-pqc-notes")]
+    #[cfg(feature = "pqc-notes")]
     for method in crate::research_pqc_notes::METHODS {
         require_supported_deployment_crypto_path(&on, method)
             .expect("every PQC note transaction is enabled under PQC-on");
         assert!(require_supported_deployment_crypto_path(&on, &format!("{method}x")).is_err());
     }
-    #[cfg(not(feature = "research-pqc-notes"))]
+    #[cfg(not(feature = "pqc-notes"))]
     assert!(
         require_supported_deployment_crypto_path(&on, "defmivm.issueResearchPqcNoteBegin").is_err()
     );

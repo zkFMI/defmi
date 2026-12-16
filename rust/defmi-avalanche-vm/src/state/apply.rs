@@ -130,7 +130,7 @@ impl State {
             hash.update(b"research-cocode:v1");
             hash.update(self.research_cocode.root_digest());
         }
-        #[cfg(feature = "research-pqc-notes")]
+        #[cfg(feature = "pqc-notes")]
         if !self.research_pqc_notes.is_empty() {
             hash.update(b"research-pqc-notes:v1");
             hash.update(self.research_pqc_notes.root_digest());

@@ -39,7 +39,7 @@ libc = "0.2"
 zkfmi-zk = { git = "https://github.com/zkFMI/zkpi.git", rev = "12d95d0af285701d3154c23bdd55a291488e259e" }
 zkpi = { git = "https://github.com/zkFMI/zkpi.git", rev = "12d95d0af285701d3154c23bdd55a291488e259e" }
 zkpi-proofs = { git = "https://github.com/zkFMI/zkpi.git", rev = "12d95d0af285701d3154c23bdd55a291488e259e" }
-defmi = { path = "defmi" }
+defmi = { path = "defmi", default-features = false, features = ["avalanche"] }
 zkfmi-voleith = { git = "https://github.com/zkFMI/zkfmi-crypto.git", rev = "50194719bfce5456e241a4818ecfaeedac10791e" }
 qomm-dsl = { git = "https://github.com/zkFMI/zkpi.git", rev = "12d95d0af285701d3154c23bdd55a291488e259e" }
 qomm-sim = { git = "https://github.com/zkFMI/zkpi.git", rev = "12d95d0af285701d3154c23bdd55a291488e259e" }

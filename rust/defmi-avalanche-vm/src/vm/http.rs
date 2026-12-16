@@ -413,7 +413,7 @@ impl QommVm {
                 )
                 .map_err(RpcFailure::Application)
             }
-            #[cfg(feature = "research-pqc-notes")]
+            #[cfg(feature = "pqc-notes")]
             query if crate::research_pqc_notes::QUERY_METHODS.contains(&query) => {
                 let guard = self.inner.read().await;
                 let runtime = guard

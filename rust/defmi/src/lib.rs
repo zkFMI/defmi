@@ -44,7 +44,7 @@ mod note_membership;
 pub mod note_settlement;
 pub mod notes;
 pub mod participant;
-#[cfg(feature = "pqc-notes-research")]
+#[cfg(feature = "pqc-notes")]
 pub mod pqc_notes;
 #[cfg(feature = "avalanche")]
 pub mod product;
