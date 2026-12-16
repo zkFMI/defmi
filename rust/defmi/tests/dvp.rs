@@ -4,11 +4,11 @@ use curve25519_dalek::scalar::Scalar;
 use defmi::assets::AssetRegistry;
 use defmi::ledger::Ledger;
 use defmi::settlement::*;
+use rand::rngs::OsRng;
+use std::collections::BTreeMap;
 use zkfmi_zk::pedersen::Pedersen;
 use zkpi::handles::{Handle, Identity};
 use zkpi::{deal_quorum, frost, Bounds, Instruction, Issuer, Venue};
-use rand::rngs::OsRng;
-use std::collections::BTreeMap;
 
 const BITS: usize = 32;
 const QTY: u64 = 100;

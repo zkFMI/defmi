@@ -16,13 +16,13 @@ use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::Identity;
 use merlin::Transcript;
+use rand_core::{CryptoRng, RngCore};
+use sha2::Digest;
 use zkfmi_zk::pedersen::Pedersen;
 use zkfmi_zk::sigma::{
     opening_terms, product_terms, prove_opening, prove_product, verify_product, Batch,
     OpeningProof, ProductProof,
 };
-use rand_core::{CryptoRng, RngCore};
-use sha2::Digest;
 
 /// A net debit cap and the collateral standing behind it.
 ///

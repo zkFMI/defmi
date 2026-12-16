@@ -90,7 +90,7 @@ pub struct QommVm {
 impl Default for QommVm {
     fn default() -> Self {
         Self {
-            application: Arc::new(crate::application::NoApplications),
+            application: Arc::new(crate::workflow::WorkflowRuntime),
             inner: Arc::new(RwLock::new(None)),
             events: Arc::new(Notify::new()),
             shutting_down: Arc::new(AtomicBool::new(false)),
@@ -412,7 +412,8 @@ impl QommVm {
                 "stored block deployment crypto policy differs from genesis",
             ));
         }
-        crate::application::validate_host_state(self.application.as_ref(), &state).map_err(internal)?;
+        crate::application::validate_host_state(self.application.as_ref(), &state)
+            .map_err(internal)?;
         Ok(VerifiedBlock { state, ..parsed })
     }
 
@@ -771,20 +772,53 @@ impl QommVm {
         {
             return Ok(id);
         }
-        if gossip && matches!(transaction.method.as_str(),
-            "defmivm.issueOptimisticAdvance" | "defmivm.issueOptimisticAnswer" | "defmivm.issueOptimisticAccountSettlement")
+        if gossip
+            && transaction.method == "defmivm.issueApplication"
+            && self.application.requires_accepted_state_admission()
+        {
+            let (mut candidate, authorizer, timestamp) = {
+                let guard = self.inner.read().await;
+                let runtime = guard.as_ref().ok_or("VM is not initialized")?;
+                (
+                    runtime.last_accepted.state.clone(),
+                    runtime.authorizer.clone(),
+                    now_seconds()?.max(runtime.last_accepted.block.timestamp) as u64,
+                )
+            };
+            candidate.apply_with_application(
+                &bytes,
+                &authorizer,
+                timestamp,
+                self.application.as_ref(),
+            )?;
+        }
+        if gossip
+            && matches!(
+                transaction.method.as_str(),
+                "defmivm.issueOptimisticAdvance"
+                    | "defmivm.issueOptimisticAnswer"
+                    | "defmivm.issueOptimisticAccountSettlement"
+            )
         {
             // Reject a premature/invalid public request before gossip can
             // repeatedly requeue it until its original failure disappears.
             // This is admission only: consensus re-executes the transaction
             // against its actual parent and block timestamp before acceptance.
-            let (mut candidate,authorizer,timestamp) = {
-                let guard=self.inner.read().await;
-                let runtime=guard.as_ref().ok_or("VM is not initialized")?;
-                (runtime.last_accepted.state.clone(),runtime.authorizer.clone(),
-                 now_seconds()?.max(runtime.last_accepted.block.timestamp) as u64)
+            let (mut candidate, authorizer, timestamp) = {
+                let guard = self.inner.read().await;
+                let runtime = guard.as_ref().ok_or("VM is not initialized")?;
+                (
+                    runtime.last_accepted.state.clone(),
+                    runtime.authorizer.clone(),
+                    now_seconds()?.max(runtime.last_accepted.block.timestamp) as u64,
+                )
             };
-            candidate.apply_with_application(&bytes,&authorizer,timestamp,self.application.as_ref())?;
+            candidate.apply_with_application(
+                &bytes,
+                &authorizer,
+                timestamp,
+                self.application.as_ref(),
+            )?;
         }
         {
             let mut guard = self.inner.write().await;
@@ -885,6 +919,18 @@ impl QommVm {
 
     async fn rpc_result(&self, method: &str, params: Value) -> Result<Value, RpcFailure> {
         match method {
+            "defmivm.application" => {
+                let guard = self.inner.read().await;
+                let runtime = guard
+                    .as_ref()
+                    .ok_or_else(|| RpcFailure::Application("VM is not initialized".into()))?;
+                let fields = params.as_object().ok_or_else(|| {
+                    RpcFailure::Application("application query must be an object".into())
+                })?;
+                self.application
+                    .query(&runtime.last_accepted.state, fields)
+                    .map_err(RpcFailure::Application)
+            }
             "defmivm.network" => {
                 let guard = self.inner.read().await;
                 let runtime = guard
@@ -928,14 +974,22 @@ impl QommVm {
                 Ok(json!({"stateRoot": hex::encode(runtime.last_accepted.state.root())}))
             }
             "defmivm.queryApplication" => {
-                let params = params.as_object().ok_or_else(|| RpcFailure::InvalidParams(
-                    "application query expects an object".into()))?;
+                let params = params.as_object().ok_or_else(|| {
+                    RpcFailure::InvalidParams("application query expects an object".into())
+                })?;
                 let guard = self.inner.read().await;
-                let runtime = guard.as_ref().ok_or_else(|| RpcFailure::Application("VM is not initialized".into()))?;
+                let runtime = guard
+                    .as_ref()
+                    .ok_or_else(|| RpcFailure::Application("VM is not initialized".into()))?;
                 let accepted = &runtime.last_accepted;
-                let result = self.application.query(&accepted.state, params).map_err(RpcFailure::Application)?;
-                Ok(json!({"stateRoot": hex::encode(accepted.state.root()), "acceptedHeight":accepted.block.height,
-                    "blockID":accepted.id.to_string(), "result":result}))
+                let result = self
+                    .application
+                    .query(&accepted.state, params)
+                    .map_err(RpcFailure::Application)?;
+                Ok(
+                    json!({"stateRoot": hex::encode(accepted.state.root()), "acceptedHeight":accepted.block.height,
+                    "blockID":accepted.id.to_string(), "result":result}),
+                )
             }
             "defmivm.stateSyncStatus" => {
                 let guard = self.inner.read().await;
@@ -1195,9 +1249,14 @@ fn canonical_state_snapshot(
     let state_root = hex::encode(state.root());
     match method {
         "defmivm.account" => {
-            let (handle,key)=snapshot_id(params,"handle")?;
-            let account=state.accounts.get(&key).ok_or_else(||RpcFailure::Application("account was not found".into()))?;
-            Ok(json!({"stateRoot":state_root,"acceptedHeight":accepted_height,"handle":hex::encode(handle),"assetID":hex::encode(account.asset_id),"commitment":hex::encode(account.commitment),"sequence":account.sequence}))
+            let (handle, key) = snapshot_id(params, "handle")?;
+            let account = state
+                .accounts
+                .get(&key)
+                .ok_or_else(|| RpcFailure::Application("account was not found".into()))?;
+            Ok(
+                json!({"stateRoot":state_root,"acceptedHeight":accepted_height,"handle":hex::encode(handle),"assetID":hex::encode(account.asset_id),"commitment":hex::encode(account.commitment),"sequence":account.sequence}),
+            )
         }
         "defmivm.asset" => {
             let (asset_id, key) = snapshot_id(params, "assetID")?;
@@ -1361,22 +1420,32 @@ fn canonical_state_snapshot(
         }
         "defmivm.confidentialAssetIdentity" => {
             let (_, key) = snapshot_id(params, "assetCommitment")?;
-            let identity = state.confidential.identities.get(&key)
-                .ok_or_else(|| RpcFailure::Application("confidential asset identity was not found".into()))?;
+            let identity = state.confidential.identities.get(&key).ok_or_else(|| {
+                RpcFailure::Application("confidential asset identity was not found".into())
+            })?;
             Ok(json!({"stateRoot":state_root,"acceptedHeight":accepted_height,"identity":identity}))
         }
-        "defmivm.listConfidentialNotes" => confidential_note_page_snapshot(state, params, &state_root),
+        "defmivm.listConfidentialNotes" => {
+            confidential_note_page_snapshot(state, params, &state_root)
+        }
         "defmivm.confidentialNoteClaim" => {
             let (claim_id, key) = snapshot_id(params, "claimID")?;
-            let record = state.note_claims.get(&key)
-                .ok_or_else(|| RpcFailure::Application("confidential claim was not found".into()))?;
-            let identity = state.confidential.identities.get(&id_key(&record.asset_id))
+            let record = state.note_claims.get(&key).ok_or_else(|| {
+                RpcFailure::Application("confidential claim was not found".into())
+            })?;
+            let identity = state
+                .confidential
+                .identities
+                .get(&id_key(&record.asset_id))
                 .ok_or_else(|| RpcFailure::Application("claim is not asset-confidential".into()))?;
-            let asset_opening = state.confidential.claim_assets.get(&key)
-                .ok_or_else(|| RpcFailure::Application("confidential claim asset opening was not found".into()))?;
-            Ok(json!({"stateRoot":state_root,"acceptedHeight":accepted_height,
+            let asset_opening = state.confidential.claim_assets.get(&key).ok_or_else(|| {
+                RpcFailure::Application("confidential claim asset opening was not found".into())
+            })?;
+            Ok(
+                json!({"stateRoot":state_root,"acceptedHeight":accepted_height,
                 "claim":note_claim_snapshot(&state_root, claim_id, record),
-                "identity":identity,"assetOpening":asset_opening}))
+                "identity":identity,"assetOpening":asset_opening}),
+            )
         }
         "defmivm.note" => {
             let (note_id, key) = snapshot_id(params, "noteID")?;
@@ -1399,24 +1468,38 @@ fn canonical_state_snapshot(
             let (network, _) = snapshot_id(params, "network")?;
             let (application, _) = snapshot_id(params, "application")?;
             let (job, _) = snapshot_id(params, "job")?;
-            let execution = state.optimistic.registered_execution(network, application, job)
+            let execution = state
+                .optimistic
+                .registered_execution(network, application, job)
                 .map_err(RpcFailure::Application)?;
-            Ok(json!({"stateRoot":state_root, "acceptedHeight":accepted_height, "execution":execution}))
+            Ok(
+                json!({"stateRoot":state_root, "acceptedHeight":accepted_height, "execution":execution}),
+            )
         }
         "defmivm.optimisticClaim" => {
             let (id, _) = snapshot_id(params, "claimID")?;
-            let claim = state.optimistic.claim(&id).ok_or_else(|| RpcFailure::Application("optimistic claim was not found".into()))?;
+            let claim = state
+                .optimistic
+                .claim(&id)
+                .ok_or_else(|| RpcFailure::Application("optimistic claim was not found".into()))?;
             Ok(json!({"stateRoot": state_root, "acceptedHeight": accepted_height, "claim": claim}))
         }
         "defmivm.optimisticPolicy" => {
             let (id, _) = snapshot_id(params, "policyID")?;
-            let policy = state.optimistic.policy(&id).ok_or_else(|| RpcFailure::Application("optimistic policy was not found".into()))?;
-            Ok(json!({"stateRoot": state_root, "acceptedHeight": accepted_height, "policy": policy}))
+            let policy = state
+                .optimistic
+                .policy(&id)
+                .ok_or_else(|| RpcFailure::Application("optimistic policy was not found".into()))?;
+            Ok(
+                json!({"stateRoot": state_root, "acceptedHeight": accepted_height, "policy": policy}),
+            )
         }
         "defmivm.optimisticBond" => {
             let (asset, _) = snapshot_id(params, "assetID")?;
             let (owner, _) = snapshot_id(params, "ownerID")?;
-            Ok(json!({"stateRoot": state_root, "acceptedHeight": accepted_height, "bond": state.optimistic.bond(asset, owner)}))
+            Ok(
+                json!({"stateRoot": state_root, "acceptedHeight": accepted_height, "bond": state.optimistic.bond(asset, owner)}),
+            )
         }
         "defmivm.applicationReserveScope" => {
             let (_, key) = snapshot_id(params, "scopeID")?;
@@ -2019,11 +2102,18 @@ fn note_snapshot(state_root: &str, note_id: [u8; 32], record: &crate::state::Not
 
 /// A wallet must not reveal its selected asset merely to obtain ring members.
 /// Return all confidential notes in canonical order, without an asset filter.
-fn confidential_note_page_snapshot(state: &State, params: &Value, state_root: &str)
-    -> Result<Value, RpcFailure> {
-    let object = params.as_object().ok_or_else(|| RpcFailure::InvalidParams("params must be an object".into()))?;
+fn confidential_note_page_snapshot(
+    state: &State,
+    params: &Value,
+    state_root: &str,
+) -> Result<Value, RpcFailure> {
+    let object = params
+        .as_object()
+        .ok_or_else(|| RpcFailure::InvalidParams("params must be an object".into()))?;
     if object.keys().any(|key| key != "after" && key != "limit") {
-        return Err(RpcFailure::InvalidParams("confidential note queries accept only after and limit".into()));
+        return Err(RpcFailure::InvalidParams(
+            "confidential note queries accept only after and limit".into(),
+        ));
     }
     let after = match object.get("after") {
         None => None,
@@ -2032,19 +2122,30 @@ fn confidential_note_page_snapshot(state: &State, params: &Value, state_root: &s
     };
     let limit = match object.get("limit") {
         None => 64,
-        Some(value) => value.as_u64().filter(|value| (1..=256).contains(value))
-            .ok_or_else(|| RpcFailure::InvalidParams("limit must be an integer between 1 and 256".into()))? as usize,
+        Some(value) => value
+            .as_u64()
+            .filter(|value| (1..=256).contains(value))
+            .ok_or_else(|| {
+                RpcFailure::InvalidParams("limit must be an integer between 1 and 256".into())
+            })? as usize,
     };
     let mut page = Vec::with_capacity(limit);
     let mut last = None;
     for name in &state.confidential.notes {
-        if after.as_ref().is_some_and(|cursor| name <= cursor) { continue; }
+        if after.as_ref().is_some_and(|cursor| name <= cursor) {
+            continue;
+        }
         let record = &state.notes[name];
-        let note_id = hex::decode(name).expect("validated note ID").try_into().expect("32-byte note ID");
+        let note_id = hex::decode(name)
+            .expect("validated note ID")
+            .try_into()
+            .expect("32-byte note ID");
         let identity = &state.confidential.identities[&id_key(&record.asset_id)];
         page.push(json!({"note":note_snapshot(state_root, note_id, record),"identity":identity}));
         last = Some(name.clone());
-        if page.len() == limit { break; }
+        if page.len() == limit {
+            break;
+        }
     }
     Ok(json!({"stateRoot":state_root,"notes":page,
         "next":last.filter(|_| page.len()==limit).unwrap_or_default()}))
@@ -2448,7 +2549,8 @@ impl Vm for QommVm {
                         "persisted deployment crypto policy differs from genesis",
                     ));
                 }
-                crate::application::validate_host_state(self.application.as_ref(), &state).map_err(internal)?;
+                crate::application::validate_host_state(self.application.as_ref(), &state)
+                    .map_err(internal)?;
                 VerifiedBlock { state, ..parsed }
             }
         };
@@ -3409,27 +3511,53 @@ mod tests {
         use zkpi_committee::optimistic::{ExecutionContext, OptimisticPolicy, RegisteredExecution};
         let mut state = State::default();
         let policy = OptimisticPolicy {
-            network: [1; 32], application: [2; 32], verifier: [3; 32], proposer: [4; 32],
-            bond_asset: [5; 32], proposer_bond: 10, challenger_bond: 3,
-            challenge_window_seconds: 100, response_window_seconds: 10,
+            network: [1; 32],
+            application: [2; 32],
+            verifier: [3; 32],
+            proposer: [4; 32],
+            bond_asset: [5; 32],
+            proposer_bond: 10,
+            challenger_bond: 3,
+            challenge_window_seconds: 100,
+            response_window_seconds: 10,
         };
         let policy_id = state.optimistic.enroll_policy(policy.clone()).unwrap();
         let registered = RegisteredExecution {
             policy: policy_id,
-            context: ExecutionContext { network: policy.network, application: policy.application,
-                verifier: policy.verifier, job: [6; 32], input_root: [7; 32], before_state: state.root() },
+            context: ExecutionContext {
+                network: policy.network,
+                application: policy.application,
+                verifier: policy.verifier,
+                job: [6; 32],
+                input_root: [7; 32],
+                before_state: state.root(),
+            },
             valid_until: 12345,
         };
-        let query = |state: &State, app| canonical_state_snapshot(
-            state, "defmivm.optimisticExecution",
-            &json!({"network":hex::encode(policy.network), "application":hex::encode(app),
-                    "job":hex::encode(registered.context.job)}), 20, 111, Id([8; 32])
-        ).ok().expect("canonical execution snapshot");
+        let query = |state: &State, app| {
+            canonical_state_snapshot(
+                state,
+                "defmivm.optimisticExecution",
+                &json!({"network":hex::encode(policy.network), "application":hex::encode(app),
+                    "job":hex::encode(registered.context.job)}),
+                20,
+                111,
+                Id([8; 32]),
+            )
+            .ok()
+            .expect("canonical execution snapshot")
+        };
         assert!(query(&state, policy.application)["execution"].is_null());
-        state.optimistic.register_execution(registered.clone()).unwrap();
+        state
+            .optimistic
+            .register_execution(registered.clone())
+            .unwrap();
         let restored = State::decode(&state.encode().unwrap()).unwrap();
         let answer = query(&restored, policy.application);
-        assert_eq!(answer["execution"], serde_json::to_value(&registered).unwrap());
+        assert_eq!(
+            answer["execution"],
+            serde_json::to_value(&registered).unwrap()
+        );
         assert_eq!(answer["acceptedHeight"], 20);
         assert_eq!(answer["stateRoot"], hex::encode(restored.root()));
         assert!(query(&restored, [9; 32])["execution"].is_null());

@@ -10,10 +10,12 @@
 
 pub mod admission;
 pub mod application;
+pub mod avalanche_assets;
 pub mod execution;
 pub mod finality;
 pub mod optimistic;
 pub mod reservation;
+pub mod workflow;
 
 /// Durable legal-entity request queue. Applications use this facade instead
 /// of depending on QOMM's transport layout directly.
@@ -29,10 +31,10 @@ pub mod corporate {
 pub mod product {
     pub use zkpi_committee::product_proof_coordinator::{
         authorize_standing_pool_allocation, complete_product_proof, complete_quote_request,
-        finalize_product_settlement, prove_complete_quote, prove_product_settlement,
-        propose_optimistic_quote, prove_prepared_quote, PreparedQuote,
-        CompleteQuotePublicInput, CompleteQuoteRequest, ProductSettlementProof,
-        ProductSettlementRequest, RegisteredPolicyOpening,
+        finalize_product_settlement, propose_optimistic_quote, prove_complete_quote,
+        prove_prepared_quote, prove_product_settlement, CompleteQuotePublicInput,
+        CompleteQuoteRequest, PreparedQuote, ProductSettlementProof, ProductSettlementRequest,
+        RegisteredPolicyOpening,
     };
 }
 

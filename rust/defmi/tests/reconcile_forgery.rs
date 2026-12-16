@@ -4,11 +4,11 @@
 //! opening proof of it, which such a prover can always produce, is refused.
 
 use curve25519_dalek::scalar::Scalar;
-use merlin::Transcript;
 use defmi::reconcile::*;
+use merlin::Transcript;
+use rand::rngs::OsRng;
 use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 use zkfmi_zk::sigma::prove_opening;
-use rand::rngs::OsRng;
 
 #[test]
 fn a_dishonest_total_is_refused() {

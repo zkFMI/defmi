@@ -7,10 +7,16 @@ use defmi::application_settlement::{
 use defmi::note_chain::NoteClaimKind;
 
 fn verify_optimistic(
-    state: &State, fill: &ApplicationNoteFill, application: &dyn crate::application::ApplicationRuntime,
+    state: &State,
+    fill: &ApplicationNoteFill,
+    application: &dyn crate::application::ApplicationRuntime,
 ) -> Result<(), String> {
     if let Some(reference) = &fill.optimistic {
-        state.optimistic.require_finalized(reference.claim, &reference.context, reference.output_root)?;
+        state.optimistic.require_finalized(
+            reference.claim,
+            &reference.context,
+            reference.output_root,
+        )?;
         application.verify_optimistic_settlement(reference, fill.mpc_result_digest)?;
     }
     Ok(())
@@ -92,29 +98,63 @@ pub(super) fn fill(
     apply_fill(state, &order, state.root(), now)
 }
 
-pub(super) fn confidential_fill(state: &mut State, params: &Map<String, Value>, now: u64, application: &dyn crate::application::ApplicationRuntime)
-    -> Result<[u8; 32], String> {
+pub(super) fn confidential_fill(
+    state: &mut State,
+    params: &Map<String, Value>,
+    now: u64,
+    application: &dyn crate::application::ApplicationRuntime,
+) -> Result<[u8; 32], String> {
     require_keys(params, &["fill"])?;
     let order: defmi::confidential_notes::ConfidentialFill = field(params, "fill")?;
     verify_optimistic(state, &order.fill, application)?;
-    let scope = state.application_reserve_scopes.get(&id_key(&order.fill.scope.key()?))
-        .ok_or("confidential fill scope is not registered")?.clone();
-    let identities = [order.fill.securities_asset, order.fill.cash_asset].map(|asset|
-        state.confidential.identities.get(&id_key(&asset)).cloned().ok_or("confidential fill asset identity is absent"));
+    let scope = state
+        .application_reserve_scopes
+        .get(&id_key(&order.fill.scope.key()?))
+        .ok_or("confidential fill scope is not registered")?
+        .clone();
+    let identities = [order.fill.securities_asset, order.fill.cash_asset].map(|asset| {
+        state
+            .confidential
+            .identities
+            .get(&id_key(&asset))
+            .cloned()
+            .ok_or("confidential fill asset identity is absent")
+    });
     let [securities, cash] = identities;
     let securities = securities?;
     let cash = cash?;
     let verified = order.verify(&scope, [&securities, &cash], now)?;
-    let statement = apply_fill_inner(state, &order.fill, state.root(), now, Some(verified.verified))?;
+    let statement = apply_fill_inner(
+        state,
+        &order.fill,
+        state.root(),
+        now,
+        Some(verified.verified),
+    )?;
     for (index, claim) in verified.all_claims.iter().enumerate() {
-        if index % 2 == 0 || if index < 2 { order.fill.securities.close } else { order.fill.cash.close } {
-            state.confidential.claim_assets.insert(id_key(&claim.claim_id), order.conversions[index].asset_opening.clone());
+        if index % 2 == 0
+            || if index < 2 {
+                order.fill.securities.close
+            } else {
+                order.fill.cash.close
+            }
+        {
+            state.confidential.claim_assets.insert(
+                id_key(&claim.claim_id),
+                order.conversions[index].asset_opening.clone(),
+            );
         }
     }
-    for (head, refund) in [&order.fill.securities, &order.fill.cash].into_iter().zip(verified.refunds) {
+    for (head, refund) in [&order.fill.securities, &order.fill.cash]
+        .into_iter()
+        .zip(verified.refunds)
+    {
         let id = id_key(&head.hold_id);
-        if head.close { state.confidential.refunds.remove(&id); }
-        else { state.confidential.refunds.insert(id, refund); }
+        if head.close {
+            state.confidential.refunds.remove(&id);
+        } else {
+            state.confidential.refunds.insert(id, refund);
+        }
     }
     Ok(statement)
 }
@@ -152,7 +192,10 @@ fn apply_fill(
 }
 
 fn apply_fill_inner(
-    state: &mut State, order: &ApplicationNoteFill, expected_parent: [u8; 32], now: u64,
+    state: &mut State,
+    order: &ApplicationNoteFill,
+    expected_parent: [u8; 32],
+    now: u64,
     confidential: Option<defmi::application_settlement::VerifiedApplicationFill>,
 ) -> Result<[u8; 32], String> {
     if order.before_root != expected_parent
@@ -169,8 +212,15 @@ fn apply_fill_inner(
     let mut records = Vec::new();
     for index in 0..2 {
         let head = heads[index];
-        if state.confidential.reservation_values.contains_key(&id_key(&head.hold_id)) != confidential.is_some() {
-            return Err("application fill endpoint differs from the reservation privacy version".into());
+        if state
+            .confidential
+            .reservation_values
+            .contains_key(&id_key(&head.hold_id))
+            != confidential.is_some()
+        {
+            return Err(
+                "application fill endpoint differs from the reservation privacy version".into(),
+            );
         }
         let record = state
             .application_reservations
@@ -192,7 +242,10 @@ fn apply_fill_inner(
     }
     // Verifies the pre-authorized committee certificate, zkPI signature,
     // asset link, threshold amount/price ranges, product and both remainders.
-    let verified = match confidential { Some(verified) => verified, None => order.verify(scope, now)? };
+    let verified = match confidential {
+        Some(verified) => verified,
+        None => order.verify(scope, now)?,
+    };
     if state.nullifiers.contains_key(&id_key(&verified.nullifier)) {
         return Err("application zkPI was already settled".into());
     }
@@ -347,7 +400,10 @@ pub(super) fn release(
             .output(record.escrow_note_id);
         output.lock_id = ZERO;
         output.note_id = output.derived_id()?;
-        let confidential = state.confidential.reservation_values.contains_key(&hold_key);
+        let confidential = state
+            .confidential
+            .reservation_values
+            .contains_key(&hold_key);
         insert_note_with_confidentiality(state, &output, confidential)?;
     } else {
         let opening = record
@@ -357,17 +413,42 @@ pub(super) fn release(
         // The retained one-time key was authorized for the original fill
         // nullifier carried by this opening. The release operation identifier
         // authorizes this transition; it must not rebind the recipient claim.
-        let claim = if state.confidential.reservation_values.contains_key(&hold_key) {
-            let refund = state.confidential.refunds.get(&hold_key)
+        let claim = if state
+            .confidential
+            .reservation_values
+            .contains_key(&hold_key)
+        {
+            let refund = state
+                .confidential
+                .refunds
+                .get(&hold_key)
                 .ok_or("confidential remainder recovery data is absent")?;
-            let identity = state.confidential.identities.get(&id_key(&record.binding.asset_id))
+            let identity = state
+                .confidential
+                .identities
+                .get(&id_key(&record.binding.asset_id))
                 .ok_or("confidential refund asset identity is absent")?;
-            refund.conversion.verify(&record.remaining(), &identity.tag, &refund.context)?;
-            let claim = refund.conversion.claim(record.binding.asset_id, order.hold_id, NoteClaimKind::Refund)?;
-            state.confidential.claim_assets.insert(id_key(&claim.claim_id), refund.conversion.asset_opening.clone());
+            refund
+                .conversion
+                .verify(&record.remaining(), &identity.tag, &refund.context)?;
+            let claim = refund.conversion.claim(
+                record.binding.asset_id,
+                order.hold_id,
+                NoteClaimKind::Refund,
+            )?;
+            state.confidential.claim_assets.insert(
+                id_key(&claim.claim_id),
+                refund.conversion.asset_opening.clone(),
+            );
             claim
         } else {
-            application_claim(record.binding.asset_id, order.hold_id, record.remaining(), NoteClaimKind::Refund, opening)?
+            application_claim(
+                record.binding.asset_id,
+                order.hold_id,
+                record.remaining(),
+                NoteClaimKind::Refund,
+                opening,
+            )?
         };
         insert_claim(state, &claim, statement)?;
     }

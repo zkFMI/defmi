@@ -83,7 +83,6 @@
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use zkfmi_zk::pedersen::Pedersen;
 use rand_core::{CryptoRng, RngCore};
 use sha2::{Digest, Sha512};
 use zkfmi_crypto::backend::{Ed25519Signer, MlDsa65Signer};
@@ -91,6 +90,7 @@ use zkfmi_crypto::hybrid::signature::{HybridSigner, HybridVerifier};
 use zkfmi_crypto::key::KeyPurpose;
 use zkfmi_crypto::suite::{ML_DSA_65_PK_BYTES, ML_DSA_65_SIG_BYTES};
 use zkfmi_crypto::traits::Signer as _;
+use zkfmi_zk::pedersen::Pedersen;
 
 use crate::notes::{Address, NoteLedger, ViewKey, Wallet};
 
@@ -425,7 +425,9 @@ pub fn total_seen(found: &[(usize, u64, Scalar)]) -> u64 {
 /// Checked form of [`total_seen`] for callers that must report an error.
 pub fn try_total_seen(found: &[(usize, u64, Scalar)]) -> Result<u64, &'static str> {
     found.iter().try_fold(0u64, |total, (_, value, _)| {
-        total.checked_add(*value).ok_or("total received exceeds u64")
+        total
+            .checked_add(*value)
+            .ok_or("total received exceeds u64")
     })
 }
 

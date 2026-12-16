@@ -4,14 +4,12 @@ use crate::HarnessResult;
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
 use defmi::assets::AssetRegistry;
-use defmi::netting::{
-    prove_cash_reference, BatchAttestation, Cycle, Mode, Order, PositionBook,
-};
-use zkfmi_zk::pedersen::Pedersen;
-use zkpi::{deal_quorum, frost, Bounds, Instruction, Issuer, Openings, Venue};
+use defmi::netting::{prove_cash_reference, BatchAttestation, Cycle, Mode, Order, PositionBook};
 use rand::rngs::OsRng;
 use std::collections::BTreeMap;
 use std::time::Instant;
+use zkfmi_zk::pedersen::Pedersen;
+use zkpi::{deal_quorum, frost, Bounds, Instruction, Issuer, Openings, Venue};
 
 const ACCOUNT_BITS: usize = 64;
 

@@ -73,8 +73,12 @@ impl RecoverySlot {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.opening_public.len() != RECIPIENT_PUBLIC_BYTES || self.opening_public.iter().all(|&b| b == 0)
-            || [self.one_time, self.ephemeral].iter().any(|p| *p == [0; 32] || CompressedRistretto(*p).decompress().is_none()) {
+        if self.opening_public.len() != RECIPIENT_PUBLIC_BYTES
+            || self.opening_public.iter().all(|&b| b == 0)
+            || [self.one_time, self.ephemeral]
+                .iter()
+                .any(|p| *p == [0; 32] || CompressedRistretto(*p).decompress().is_none())
+        {
             return Err("invalid one-use recovery note destination");
         }
         Ok(())
@@ -571,35 +575,75 @@ impl NoteLedger {
         effective_blinding: &Scalar,
         rng: &mut R,
     ) -> Result<Note, &'static str> {
-        self.build_note_inner(address, value, value_commitment, effective_blinding, None, rng)
+        self.build_note_inner(
+            address,
+            value,
+            value_commitment,
+            effective_blinding,
+            None,
+            rng,
+        )
     }
 
     /// Encrypt the actual asset ID and tag opening to the one-time recipient.
     /// Neither secret is added to the public note or its consensus projection.
     #[allow(clippy::too_many_arguments)]
-    pub fn build_confidential_note<R: RngCore + CryptoRng>(&self, address: &Address,
-        value: u64, value_commitment: RistrettoPoint, effective_blinding: &Scalar,
-        asset_id: &[u8; 32], tag_blinding: &Scalar, rng: &mut R) -> Result<Note, &'static str> {
-        if *asset_id == [0; 32] || self.key.with_value_generator(crate::confidential_assets::generator(asset_id))
-            .commit_u64(value, effective_blinding) != value_commitment {
+    pub fn build_confidential_note<R: RngCore + CryptoRng>(
+        &self,
+        address: &Address,
+        value: u64,
+        value_commitment: RistrettoPoint,
+        effective_blinding: &Scalar,
+        asset_id: &[u8; 32],
+        tag_blinding: &Scalar,
+        rng: &mut R,
+    ) -> Result<Note, &'static str> {
+        if *asset_id == [0; 32]
+            || self
+                .key
+                .with_value_generator(crate::confidential_assets::generator(asset_id))
+                .commit_u64(value, effective_blinding)
+                != value_commitment
+        {
             return Err("confidential note opening names another asset or value");
         }
-        self.build_note_inner(address, value, value_commitment, effective_blinding,
-            Some((asset_id, tag_blinding)), rng)
+        self.build_note_inner(
+            address,
+            value,
+            value_commitment,
+            effective_blinding,
+            Some((asset_id, tag_blinding)),
+            rng,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build_note_inner<R: RngCore + CryptoRng>(&self, address: &Address,
-        value: u64, value_commitment: RistrettoPoint, effective_blinding: &Scalar,
-        asset: Option<(&[u8; 32], &Scalar)>, rng: &mut R) -> Result<Note, &'static str> {
+    fn build_note_inner<R: RngCore + CryptoRng>(
+        &self,
+        address: &Address,
+        value: u64,
+        value_commitment: RistrettoPoint,
+        effective_blinding: &Scalar,
+        asset: Option<(&[u8; 32], &Scalar)>,
+        rng: &mut R,
+    ) -> Result<Note, &'static str> {
         let slot = RecoverySlot::new(address, rng);
         Self::note_to_slot(&slot, value, value_commitment, effective_blinding, asset)
     }
 
-    fn note_to_slot(slot: &RecoverySlot, value: u64, value_commitment: RistrettoPoint,
-        effective_blinding: &Scalar, asset: Option<(&[u8; 32], &Scalar)>) -> Result<Note, &'static str> {
-        let one_time = CompressedRistretto(slot.one_time).decompress().ok_or("invalid destination key")?;
-        let ephemeral = CompressedRistretto(slot.ephemeral).decompress().ok_or("invalid destination ephemeral")?;
+    fn note_to_slot(
+        slot: &RecoverySlot,
+        value: u64,
+        value_commitment: RistrettoPoint,
+        effective_blinding: &Scalar,
+        asset: Option<(&[u8; 32], &Scalar)>,
+    ) -> Result<Note, &'static str> {
+        let one_time = CompressedRistretto(slot.one_time)
+            .decompress()
+            .ok_or("invalid destination key")?;
+        let ephemeral = CompressedRistretto(slot.ephemeral)
+            .decompress()
+            .ok_or("invalid destination ephemeral")?;
         let context = opening_context(&one_time, &value_commitment, &ephemeral);
         let mut payload = zeroize::Zeroizing::new(Vec::with_capacity(CONFIDENTIAL_OPENING_BYTES));
         if let Some((id, gamma)) = asset {
@@ -723,7 +767,9 @@ impl NoteLedger {
                     return None;
                 };
                 let payload_bytes = envelope.ciphertext.len();
-                if payload_bytes != 40 && payload_bytes != CONFIDENTIAL_OPENING_BYTES { return None; }
+                if payload_bytes != 40 && payload_bytes != CONFIDENTIAL_OPENING_BYTES {
+                    return None;
+                }
                 let payload = envelope
                     .open(
                         view.opening_key.as_ref(),
@@ -733,11 +779,18 @@ impl NoteLedger {
                     )
                     .ok()?;
                 let body = if payload.len() == CONFIDENTIAL_OPENING_BYTES
-                    && &payload[..4] == CONFIDENTIAL_OPENING_MAGIC {
+                    && &payload[..4] == CONFIDENTIAL_OPENING_MAGIC
+                {
                     let asset: [u8; 32] = payload[4..36].try_into().ok()?;
-                    if asset_key.g != crate::confidential_assets::generator(&asset) { return None; }
+                    if asset_key.g != crate::confidential_assets::generator(&asset) {
+                        return None;
+                    }
                     &payload[68..]
-                } else if payload.len() == 40 { payload.as_slice() } else { return None; };
+                } else if payload.len() == 40 {
+                    payload.as_slice()
+                } else {
+                    return None;
+                };
                 let value = u64::from_be_bytes(body[..8].try_into().ok()?);
                 if self.bits < 64 && value >= (1_u64 << self.bits) {
                     return None;
@@ -754,26 +807,80 @@ impl NoteLedger {
     /// `tags` comes from the canonical asset identities attached to each note,
     /// in exactly ledger order. Authenticated decryption plus the tag opening
     /// identifies the asset even at value zero and rejects mismatched metadata.
-    pub fn scan_confidential(&self, wallet: &Wallet, tags: &[[u8; 32]]) -> Vec<(usize, ConfidentialOpening)> {
-        if tags.len() != self.notes.len() { return Vec::new(); }
-        self.notes.iter().zip(tags).enumerate().filter_map(|(index, (note, tag))| {
-            if self.one_time_point(&wallet.address, &wallet.shared(&note.ephemeral)) != note.one_time { return None; }
-            let NoteOpening::Recipient(envelope) = &note.encrypted_opening else { return None; };
-            let context = opening_context(&note.one_time, &note.value_commitment, &note.ephemeral);
-            let payload = envelope.open(wallet.opening_key.as_ref(), SealingPurpose::NoteOpening,
-                &context, CONFIDENTIAL_OPENING_BYTES).ok()?;
-            if payload.len() != CONFIDENTIAL_OPENING_BYTES || &payload[..4] != CONFIDENTIAL_OPENING_MAGIC { return None; }
-            let asset_id: [u8; 32] = payload[4..36].try_into().ok()?;
-            let tag_blinding = Option::<Scalar>::from(Scalar::from_canonical_bytes(payload[36..68].try_into().ok()?))?;
-            let value = u64::from_be_bytes(payload[68..76].try_into().ok()?);
-            let blinding = Option::<Scalar>::from(Scalar::from_canonical_bytes(payload[76..108].try_into().ok()?))?;
-            if asset_id == [0; 32] || (self.bits < 64 && value >= (1u64 << self.bits)) { return None; }
-            let generator = crate::confidential_assets::generator(&asset_id);
-            if (generator + self.key.h * tag_blinding).compress().to_bytes() != *tag
-                || self.key.with_value_generator(generator).commit_u64(value, &blinding) != note.value_commitment { return None; }
-            Some((index, ConfidentialOpening { asset_id, tag_blinding,
-                opening: Opening { value, blinding, serial: wallet.serial(&note.ephemeral) } }))
-        }).collect()
+    pub fn scan_confidential(
+        &self,
+        wallet: &Wallet,
+        tags: &[[u8; 32]],
+    ) -> Vec<(usize, ConfidentialOpening)> {
+        if tags.len() != self.notes.len() {
+            return Vec::new();
+        }
+        self.notes
+            .iter()
+            .zip(tags)
+            .enumerate()
+            .filter_map(|(index, (note, tag))| {
+                if self.one_time_point(&wallet.address, &wallet.shared(&note.ephemeral))
+                    != note.one_time
+                {
+                    return None;
+                }
+                let NoteOpening::Recipient(envelope) = &note.encrypted_opening else {
+                    return None;
+                };
+                let context =
+                    opening_context(&note.one_time, &note.value_commitment, &note.ephemeral);
+                let payload = envelope
+                    .open(
+                        wallet.opening_key.as_ref(),
+                        SealingPurpose::NoteOpening,
+                        &context,
+                        CONFIDENTIAL_OPENING_BYTES,
+                    )
+                    .ok()?;
+                if payload.len() != CONFIDENTIAL_OPENING_BYTES
+                    || &payload[..4] != CONFIDENTIAL_OPENING_MAGIC
+                {
+                    return None;
+                }
+                let asset_id: [u8; 32] = payload[4..36].try_into().ok()?;
+                let tag_blinding = Option::<Scalar>::from(Scalar::from_canonical_bytes(
+                    payload[36..68].try_into().ok()?,
+                ))?;
+                let value = u64::from_be_bytes(payload[68..76].try_into().ok()?);
+                let blinding = Option::<Scalar>::from(Scalar::from_canonical_bytes(
+                    payload[76..108].try_into().ok()?,
+                ))?;
+                if asset_id == [0; 32] || (self.bits < 64 && value >= (1u64 << self.bits)) {
+                    return None;
+                }
+                let generator = crate::confidential_assets::generator(&asset_id);
+                if (generator + self.key.h * tag_blinding)
+                    .compress()
+                    .to_bytes()
+                    != *tag
+                    || self
+                        .key
+                        .with_value_generator(generator)
+                        .commit_u64(value, &blinding)
+                        != note.value_commitment
+                {
+                    return None;
+                }
+                Some((
+                    index,
+                    ConfidentialOpening {
+                        asset_id,
+                        tag_blinding,
+                        opening: Opening {
+                            value,
+                            blinding,
+                            serial: wallet.serial(&note.ephemeral),
+                        },
+                    },
+                ))
+            })
+            .collect()
     }
 
     fn membership_context(
@@ -916,30 +1023,73 @@ impl NoteLedger {
 
     /// The standard spend core with recipient-encrypted asset metadata.
     #[allow(clippy::too_many_arguments)]
-    pub fn build_confidential_spend<R: RngCore + CryptoRng>(&self, ring: &[usize], index: usize,
-        opening: &Opening, asset_id: &[u8; 32], tag: &RistrettoPoint, gamma: &Scalar,
-        outputs: &[(Address, u64)], eligibility: &[bool], context: &[u8], rng: &mut R)
-        -> Result<Spend, &'static str> {
+    pub fn build_confidential_spend<R: RngCore + CryptoRng>(
+        &self,
+        ring: &[usize],
+        index: usize,
+        opening: &Opening,
+        asset_id: &[u8; 32],
+        tag: &RistrettoPoint,
+        gamma: &Scalar,
+        outputs: &[(Address, u64)],
+        eligibility: &[bool],
+        context: &[u8],
+        rng: &mut R,
+    ) -> Result<Spend, &'static str> {
         if *tag != crate::confidential_assets::generator(asset_id) + self.key.h * gamma {
             return Err("confidential spend asset and tag differ");
         }
-        self.build_spend_constrained_inner(ring, index, opening, tag, gamma, outputs,
-            &[], eligibility, context, Some(asset_id), None, rng)
+        self.build_spend_constrained_inner(
+            ring,
+            index,
+            opening,
+            tag,
+            gamma,
+            outputs,
+            &[],
+            eligibility,
+            context,
+            Some(asset_id),
+            None,
+            rng,
+        )
     }
 
     /// The first output carries the approved commitment to the destination
     /// fixed by the provider. Every other output uses a fresh native note key.
     #[allow(clippy::too_many_arguments)]
     pub fn build_recovery_spend<R: RngCore + CryptoRng>(
-        &self, ring: &[usize], index: usize, opening: &Opening, outputs: &[(Address, u64)],
-        recovery: &RecoverySlot, paid_blinding: Scalar, eligibility: &[bool], context: &[u8], rng: &mut R,
+        &self,
+        ring: &[usize],
+        index: usize,
+        opening: &Opening,
+        outputs: &[(Address, u64)],
+        recovery: &RecoverySlot,
+        paid_blinding: Scalar,
+        eligibility: &[bool],
+        context: &[u8],
+        rng: &mut R,
     ) -> Result<Spend, &'static str> {
         recovery.validate()?;
-        if outputs.is_empty() { return Err("missing recovery output"); }
+        if outputs.is_empty() {
+            return Err("missing recovery output");
+        }
         let mut blindings = vec![paid_blinding];
         blindings.extend((1..outputs.len()).map(|_| Scalar::random(&mut *rng)));
-        self.build_spend_constrained_inner(ring, index, opening, &self.key.g, &Scalar::ZERO,
-            outputs, &blindings, eligibility, context, None, Some(recovery), rng)
+        self.build_spend_constrained_inner(
+            ring,
+            index,
+            opening,
+            &self.key.g,
+            &Scalar::ZERO,
+            outputs,
+            &blindings,
+            eligibility,
+            context,
+            None,
+            Some(recovery),
+            rng,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

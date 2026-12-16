@@ -167,144 +167,145 @@ impl PqMeshChannel {
         // connects to peers > self_index never deadlock on TCP handshake.
         let expected_inbound = self_index;
         let peer_map_in = peer_map.clone();
-        let inbound_handle = std::thread::scope(|scope| -> Result<BTreeMap<usize, PeerLink>, String> {
-            let accept_job = scope.spawn(move || -> Result<Vec<(usize, PeerLink)>, String> {
-                let mut accepted = Vec::with_capacity(expected_inbound);
-                for _ in 0..expected_inbound {
-                    let (mut stream, _) = listener
-                        .accept()
-                        .map_err(|e| format!("PQ mesh accept failed: {e}"))?;
+        let inbound_handle =
+            std::thread::scope(|scope| -> Result<BTreeMap<usize, PeerLink>, String> {
+                let accept_job = scope.spawn(move || -> Result<Vec<(usize, PeerLink)>, String> {
+                    let mut accepted = Vec::with_capacity(expected_inbound);
+                    for _ in 0..expected_inbound {
+                        let (mut stream, _) = listener
+                            .accept()
+                            .map_err(|e| format!("PQ mesh accept failed: {e}"))?;
+                        let _ = stream.set_nodelay(true);
+                        let _ = stream.set_read_timeout(Some(io_timeout));
+                        let _ = stream.set_write_timeout(Some(io_timeout));
+
+                        let claimed_id = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
+                        if claimed_id.len() != 2 {
+                            return Err("invalid PQ mesh peer hello".into());
+                        }
+                        let init_u16 = u16::from_be_bytes([claimed_id[0], claimed_id[1]]);
+                        let init_idx = usize::from(init_u16);
+                        let peer = peer_map_in
+                            .get(&init_idx)
+                            .filter(|_| init_idx < self_index)
+                            .ok_or("unexpected PQ mesh initiator peer")?;
+
+                        let kem_key = HybridKemKey::generate().map_err(|e| e.to_string())?;
+                        let kem_pk = kem_key.public_key();
+                        let resp_msg =
+                            responder_transcript(&session_id, init_u16, self_index as u16, &kem_pk);
+                        let resp_sig = signer
+                            .sign(KeyPurpose::Transport, &resp_msg)
+                            .map_err(|e| e.to_string())?;
+                        write_blob(&mut stream, &kem_pk)?;
+                        write_blob(&mut stream, &resp_sig)?;
+
+                        let kem_ct = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
+                        let init_sig = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
+                        let init_msg = initiator_transcript(
+                            &session_id,
+                            init_u16,
+                            self_index as u16,
+                            &kem_pk,
+                            &kem_ct,
+                        );
+                        HybridVerifier
+                            .verify(
+                                KeyPurpose::Transport,
+                                &peer.signing_public_key,
+                                &init_msg,
+                                &init_sig,
+                            )
+                            .map_err(|_| "PQ mesh initiator authentication failed".to_owned())?;
+                        let shared = kem_key.decapsulate(&kem_ct).map_err(|e| e.to_string())?;
+                        let tx = PqChannelCipher::from_shared_secret(
+                            &shared,
+                            CHANNEL_DOMAIN,
+                            &session_id,
+                            self_index as u16,
+                            init_u16,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let rx = PqChannelCipher::from_shared_secret(
+                            &shared,
+                            CHANNEL_DOMAIN,
+                            &session_id,
+                            init_u16,
+                            self_index as u16,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        accepted.push((init_idx, PeerLink { stream, tx, rx }));
+                    }
+                    Ok(accepted)
+                });
+
+                let mut links = BTreeMap::new();
+                for dst_idx in (self_index + 1)..party_count {
+                    let peer = &peer_map[&dst_idx];
+                    let mut stream = TcpStream::connect_timeout(&peer.addr, io_timeout)
+                        .map_err(|e| format!("PQ mesh connect to peer {dst_idx} failed: {e}"))?;
                     let _ = stream.set_nodelay(true);
                     let _ = stream.set_read_timeout(Some(io_timeout));
                     let _ = stream.set_write_timeout(Some(io_timeout));
 
-                    let claimed_id = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
-                    if claimed_id.len() != 2 {
-                        return Err("invalid PQ mesh peer hello".into());
-                    }
-                    let init_u16 = u16::from_be_bytes([claimed_id[0], claimed_id[1]]);
-                    let init_idx = usize::from(init_u16);
-                    let peer = peer_map_in
-                        .get(&init_idx)
-                        .filter(|_| init_idx < self_index)
-                        .ok_or("unexpected PQ mesh initiator peer")?;
+                    let self_u16 = self_index as u16;
+                    let dst_u16 = dst_idx as u16;
+                    write_blob(&mut stream, &self_u16.to_be_bytes())?;
 
-                    let kem_key = HybridKemKey::generate().map_err(|e| e.to_string())?;
-                    let kem_pk = kem_key.public_key();
-                    let resp_msg =
-                        responder_transcript(&session_id, init_u16, self_index as u16, &kem_pk);
-                    let resp_sig = signer
-                        .sign(KeyPurpose::Transport, &resp_msg)
-                        .map_err(|e| e.to_string())?;
-                    write_blob(&mut stream, &kem_pk)?;
-                    write_blob(&mut stream, &resp_sig)?;
-
-                    let kem_ct = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
-                    let init_sig = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
-                    let init_msg = initiator_transcript(
-                        &session_id,
-                        init_u16,
-                        self_index as u16,
-                        &kem_pk,
-                        &kem_ct,
-                    );
+                    let kem_pk = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
+                    let resp_sig = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
+                    let resp_msg = responder_transcript(&session_id, self_u16, dst_u16, &kem_pk);
                     HybridVerifier
                         .verify(
                             KeyPurpose::Transport,
                             &peer.signing_public_key,
-                            &init_msg,
-                            &init_sig,
+                            &resp_msg,
+                            &resp_sig,
                         )
-                        .map_err(|_| "PQ mesh initiator authentication failed".to_owned())?;
-                    let shared = kem_key.decapsulate(&kem_ct).map_err(|e| e.to_string())?;
+                        .map_err(|_| "PQ mesh responder authentication failed".to_owned())?;
+
+                    let enc = HybridKemEncapsulator
+                        .encapsulate(&kem_pk)
+                        .map_err(|e| e.to_string())?;
+                    let kem_ct = enc.ciphertext;
+                    let shared = enc.shared_secret;
+                    let init_msg =
+                        initiator_transcript(&session_id, self_u16, dst_u16, &kem_pk, &kem_ct);
+                    let init_sig = signer
+                        .sign(KeyPurpose::Transport, &init_msg)
+                        .map_err(|e| e.to_string())?;
+                    write_blob(&mut stream, &kem_ct)?;
+                    write_blob(&mut stream, &init_sig)?;
+
                     let tx = PqChannelCipher::from_shared_secret(
                         &shared,
                         CHANNEL_DOMAIN,
                         &session_id,
-                        self_index as u16,
-                        init_u16,
+                        self_u16,
+                        dst_u16,
                     )
                     .map_err(|e| e.to_string())?;
                     let rx = PqChannelCipher::from_shared_secret(
                         &shared,
                         CHANNEL_DOMAIN,
                         &session_id,
-                        init_u16,
-                        self_index as u16,
+                        dst_u16,
+                        self_u16,
                     )
                     .map_err(|e| e.to_string())?;
-                    accepted.push((init_idx, PeerLink { stream, tx, rx }));
+                    links.insert(dst_idx, PeerLink { stream, tx, rx });
                 }
-                Ok(accepted)
-            });
 
-            let mut links = BTreeMap::new();
-            for dst_idx in (self_index + 1)..party_count {
-                let peer = &peer_map[&dst_idx];
-                let mut stream = TcpStream::connect_timeout(&peer.addr, io_timeout)
-                    .map_err(|e| format!("PQ mesh connect to peer {dst_idx} failed: {e}"))?;
-                let _ = stream.set_nodelay(true);
-                let _ = stream.set_read_timeout(Some(io_timeout));
-                let _ = stream.set_write_timeout(Some(io_timeout));
-
-                let self_u16 = self_index as u16;
-                let dst_u16 = dst_idx as u16;
-                write_blob(&mut stream, &self_u16.to_be_bytes())?;
-
-                let kem_pk = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
-                let resp_sig = read_blob(&mut stream, MAX_HANDSHAKE_FRAME_BYTES)?;
-                let resp_msg = responder_transcript(&session_id, self_u16, dst_u16, &kem_pk);
-                HybridVerifier
-                    .verify(
-                        KeyPurpose::Transport,
-                        &peer.signing_public_key,
-                        &resp_msg,
-                        &resp_sig,
-                    )
-                    .map_err(|_| "PQ mesh responder authentication failed".to_owned())?;
-
-                let enc = HybridKemEncapsulator
-                    .encapsulate(&kem_pk)
-                    .map_err(|e| e.to_string())?;
-                let kem_ct = enc.ciphertext;
-                let shared = enc.shared_secret;
-                let init_msg =
-                    initiator_transcript(&session_id, self_u16, dst_u16, &kem_pk, &kem_ct);
-                let init_sig = signer
-                    .sign(KeyPurpose::Transport, &init_msg)
-                    .map_err(|e| e.to_string())?;
-                write_blob(&mut stream, &kem_ct)?;
-                write_blob(&mut stream, &init_sig)?;
-
-                let tx = PqChannelCipher::from_shared_secret(
-                    &shared,
-                    CHANNEL_DOMAIN,
-                    &session_id,
-                    self_u16,
-                    dst_u16,
-                )
-                .map_err(|e| e.to_string())?;
-                let rx = PqChannelCipher::from_shared_secret(
-                    &shared,
-                    CHANNEL_DOMAIN,
-                    &session_id,
-                    dst_u16,
-                    self_u16,
-                )
-                .map_err(|e| e.to_string())?;
-                links.insert(dst_idx, PeerLink { stream, tx, rx });
-            }
-
-            let inbound = accept_job
-                .join()
-                .map_err(|_| "PQ mesh acceptor thread panicked".to_owned())??;
-            for (idx, link) in inbound {
-                if links.insert(idx, link).is_some() {
-                    return Err("duplicate PQ mesh peer connection".into());
+                let inbound = accept_job
+                    .join()
+                    .map_err(|_| "PQ mesh acceptor thread panicked".to_owned())??;
+                for (idx, link) in inbound {
+                    if links.insert(idx, link).is_some() {
+                        return Err("duplicate PQ mesh peer connection".into());
+                    }
                 }
-            }
-            Ok(links)
-        })?;
+                Ok(links)
+            })?;
 
         Ok(Self {
             self_index,
@@ -556,10 +557,7 @@ mod tests {
     use crate::pqc_notes::{Digest512, NoteOpening, ReservationHead, SpendingKey};
     use rand_core::{OsRng, RngCore};
     use zkfmi_crypto::{
-        hybrid::kem::HybridKemKey,
-        mode::PqcMode,
-        suite::Version,
-        traits::KemDecapsulator,
+        hybrid::kem::HybridKemKey, mode::PqcMode, suite::Version, traits::KemDecapsulator,
     };
 
     fn fresh_id() -> Digest512 {
@@ -594,7 +592,13 @@ mod tests {
                 [0xAA; 32],
                 fresh_id(),
                 &issue_terms,
-                &[(val, &Recipient { owner, delivery_key: pk })],
+                &[(
+                    val,
+                    &Recipient {
+                        owner,
+                        delivery_key: pk,
+                    },
+                )],
                 &mut OsRng,
             )
             .unwrap();

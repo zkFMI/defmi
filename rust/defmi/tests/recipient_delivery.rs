@@ -4,9 +4,9 @@ use defmi::{
     note_chain::NoteOutput,
     notes::{NoteLedger, NoteOpening, Wallet},
 };
-use zkfmi_zk::pedersen::Pedersen;
 use rand::rngs::OsRng;
 use zkfmi_crypto::{hybrid::kem::HybridKemKey, sealed::SealingPurpose};
+use zkfmi_zk::pedersen::Pedersen;
 
 #[test]
 fn canonical_delivery_roundtrip_requires_the_independent_recipient_key() {

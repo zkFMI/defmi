@@ -630,7 +630,8 @@ fn a_proof_that_does_not_verify_ends_its_transition_and_spends_the_approval() {
     let (request, proof) = chain.transfer(&alice, &[0], 0..1, &[(100, &bob)]);
     let mut damaged = proof.clone();
     damaged[proof.len() / 2] ^= 1;
-    let altered = TransitionRequest::new(request.statement.clone(), request.basis.clone(), &damaged);
+    let altered =
+        TransitionRequest::new(request.statement.clone(), request.basis.clone(), &damaged);
     chain.begin_and_upload(&altered, &damaged).unwrap();
     unproved(&altered.statement, Basis::Transfer(&window), &damaged);
     chain.commit_refused(altered.statement.operation_id, &before);
@@ -665,8 +666,11 @@ fn a_proof_that_does_not_verify_ends_its_transition_and_spends_the_approval() {
     let (inflated, _) =
         prove_transfer_unchecked(&policy(), chain.root(), &listed, &spent, &more, &mut OsRng)
             .unwrap();
-    let borrowed =
-        TransitionRequest::new(inflated.statement.clone(), inflated.basis.clone(), &honest_proof);
+    let borrowed = TransitionRequest::new(
+        inflated.statement.clone(),
+        inflated.basis.clone(),
+        &honest_proof,
+    );
     chain.begin_and_upload(&borrowed, &honest_proof).unwrap();
     unproved(&borrowed.statement, Basis::Transfer(&window), &honest_proof);
     chain.commit_refused(borrowed.statement.operation_id, &before);

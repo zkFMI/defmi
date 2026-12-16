@@ -3,8 +3,8 @@
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
 use defmi::credit::*;
-use zkfmi_zk::pedersen::Pedersen;
 use rand::rngs::OsRng;
+use zkfmi_zk::pedersen::Pedersen;
 
 fn key() -> Pedersen {
     Pedersen::new(b"qomm:defmi:v1")

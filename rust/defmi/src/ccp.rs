@@ -45,13 +45,13 @@ use std::collections::BTreeMap;
 
 use curve25519_dalek::ristretto::{CompressedRistretto, RistrettoPoint};
 use curve25519_dalek::traits::Identity;
-use zkfmi_zk::pedersen::encode;
 use sha2::{Digest, Sha256};
 use zkfmi_crypto::{
     hybrid::signature::{HybridSigner, HybridVerifier},
     key::KeyPurpose,
     traits::{Signer, Verifier},
 };
+use zkfmi_zk::pedersen::encode;
 
 use crate::credit::{CreditCtx, CreditLine, Tranche, Waterfall};
 

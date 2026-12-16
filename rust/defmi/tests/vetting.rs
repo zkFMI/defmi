@@ -2,11 +2,9 @@
 
 use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT as G;
 use curve25519_dalek::scalar::Scalar;
-use defmi::vetting::{
-    check_membership, cohort_of, handle_of, prove_membership, Operator, Roll,
-};
-use zkfmi_zk::pedersen::Pedersen;
+use defmi::vetting::{check_membership, cohort_of, handle_of, prove_membership, Operator, Roll};
 use rand::rngs::OsRng;
+use zkfmi_zk::pedersen::Pedersen;
 
 const JP_BROKER: &[u8] = b"JP/broker/tier3";
 const UK_BANK: &[u8] = b"UK/bank/tier2";

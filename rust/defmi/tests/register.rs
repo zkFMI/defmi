@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
 use defmi::register::*;
-use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 use rand::rngs::OsRng;
 use zkfmi_crypto::{hybrid::signature::HybridSigner, traits::Signer};
+use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 
 const FILE: &str = "\
 # register, account, asset, as-of

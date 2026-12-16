@@ -52,8 +52,8 @@
 
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
-use zkfmi_zk::adaptor::{self, Adaptor, PreSignature, Signature};
 use rand_core::{CryptoRng, RngCore};
+use zkfmi_zk::adaptor::{self, Adaptor, PreSignature, Signature};
 
 use crate::ledger::{Ledger, Transfer};
 

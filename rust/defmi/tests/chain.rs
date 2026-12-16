@@ -3,8 +3,8 @@
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
 use defmi::chain::{ChainState, Rejected};
-use zkfmi_zk::pedersen::Pedersen;
 use rand::rngs::OsRng;
+use zkfmi_zk::pedersen::Pedersen;
 
 fn point(seed: u64) -> RistrettoPoint {
     RistrettoPoint::mul_base(&Scalar::from(seed))

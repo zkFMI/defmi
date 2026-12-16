@@ -16,10 +16,10 @@ use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::Identity;
 use defmi::ccp::*;
 use defmi::credit::{CreditCtx, Tranche};
-use zkfmi_zk::pedersen::{encode, Pedersen};
 use rand::rngs::OsRng;
 use rand::Rng;
 use zkfmi_crypto::{hybrid::signature::HybridSigner, traits::Signer};
+use zkfmi_zk::pedersen::{encode, Pedersen};
 
 const ASSET: &str = "an instrument";
 

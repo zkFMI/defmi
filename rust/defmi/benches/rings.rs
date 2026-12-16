@@ -47,14 +47,14 @@ use curve25519_dalek::scalar::Scalar;
 use defmi::assets::AssetRegistry;
 use defmi::note_settlement::*;
 use defmi::notes::{ring_for, ring_recent, NoteLedger, Wallet};
-use zkfmi_measure::{hosts, Summary};
-use zkfmi_zk::pedersen::Pedersen;
-use zkpi::{deal_quorum, frost, Bounds, Instruction, Issuer, Venue};
 use rand::rngs::OsRng;
 use sha2::Digest;
 use std::collections::BTreeMap;
 use std::time::Instant;
 use zkfmi_crypto::hybrid::signature::HybridSigner;
+use zkfmi_measure::{hosts, Summary};
+use zkfmi_zk::pedersen::Pedersen;
+use zkpi::{deal_quorum, frost, Bounds, Instruction, Issuer, Venue};
 
 const BITS: usize = 32;
 const QTY: u64 = 100;

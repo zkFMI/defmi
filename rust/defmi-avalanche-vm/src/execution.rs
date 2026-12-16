@@ -20,8 +20,8 @@ use defmi::central_bank_liquidity::{
     RevalueCollateral, SimultaneousCollateralDvp, UpdateOtherSecuredExposure,
 };
 use defmi::cross_domain::{
-    cross_domain_configuration_statement, cross_domain_statement,
-    asset_id_commitment, handle_commitment, Committee as CrossDomainCommittee,
+    asset_id_commitment, cross_domain_configuration_statement, cross_domain_statement,
+    handle_commitment, Committee as CrossDomainCommittee,
     CommitteeMember as CrossDomainCommitteeMember, Domain as CrossDomain, FinalityReceipt,
     PrepareLeg as CrossDomainPrepareLeg, ReceiptEvent, ReceiptSignature,
 };
@@ -57,9 +57,7 @@ use zkpi_committee::order::{
     complete_quote_context, decode_execution_attestations, live_proof_job_id,
     verify_admission_lane, verify_execution_lane, CertifiedAdmissionLane, NodeAdmissionAttestation,
 };
-use zkpi_committee::proof_codec::{
-    decode_dvp_proofs, decode_threshold_range,
-};
+use zkpi_committee::proof_codec::{decode_dvp_proofs, decode_threshold_range};
 use zkpi_proofs::opening_envelope::{EncryptedOpeningShare, OpeningEnvelope};
 use zkpi_proofs::price_limit::{from_threshold as threshold_price_limit, PriceLimitDirection};
 use zkpi_proofs::quote_proof::registered_policy_digest;
@@ -79,8 +77,8 @@ use crate::{
 mod application_reservation;
 mod application_settlement;
 mod confidential;
-mod participant;
 mod optimistic;
+mod participant;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -986,6 +984,7 @@ struct ProductReleaseDto {
     refund_leg: StateLegDto,
 }
 
+#[cfg_attr(not(feature = "research-pqc-notes"), allow(unused_variables))]
 pub(crate) fn execute(
     state: &mut State,
     transaction: &TransactionEnvelope,
@@ -996,30 +995,53 @@ pub(crate) fn execute(
     before_root: [u8; 32],
     application: &dyn crate::application::ApplicationRuntime,
 ) -> Result<[u8; 32], String> {
-    require_supported_deployment_crypto_path(state, &transaction.method)?;
     let authorizer = &authorizer.at(timestamp);
     let params = transaction
         .params
         .as_object()
         .ok_or_else(|| "transaction parameters must be an object".to_string())?;
+    if transaction.method == "defmivm.issueApplication"
+        && state
+            .deployment_crypto_policy
+            .as_ref()
+            .is_some_and(|p| p.mode == zkfmi_crypto::mode::PqcMode::On)
+    {
+        application.validate_pqc_request(state, params)?;
+    } else {
+        require_supported_deployment_crypto_path(state, &transaction.method)?;
+    }
     match transaction.method.as_str() {
-        "defmivm.issueOptimisticPolicy" => optimistic::enroll(state, params, authorizer, application),
+        "defmivm.issueOptimisticPolicy" => {
+            optimistic::enroll(state, params, authorizer, application)
+        }
         "defmivm.issueOptimisticExecution" => optimistic::register(state, params, authorizer),
         "defmivm.issueOptimisticBond" => optimistic::bond(state, params, authorizer),
         "defmivm.issueOptimisticProposal" => optimistic::propose(state, params, timestamp),
         "defmivm.issueOptimisticChallenge" => optimistic::challenge(state, params, timestamp),
-        "defmivm.issueOptimisticAnswer" => optimistic::answer(state, params, timestamp, application),
+        "defmivm.issueOptimisticAnswer" => {
+            optimistic::answer(state, params, timestamp, application)
+        }
         "defmivm.issueOptimisticAdvance" => optimistic::advance(state, params, timestamp),
         "defmivm.issueApplication" => application.execute(state, params, authorizer, timestamp),
         "defmivm.issueAsset" => register_asset(state, params, authorizer),
         "defmivm.issueCSDIssuer" => register_csd_issuer(state, params, authorizer, timestamp),
         "defmivm.issueCSDIssuerControl" => control_csd_issuer(state, params, authorizer),
         "defmivm.issueNote" => issue_note(state, params, authorizer, timestamp),
-        "defmivm.issueConfidentialAssetIdentity" => confidential::register_identity(state, params, authorizer),
-        "defmivm.issueConfidentialNote" => confidential::issue(state, params, authorizer, timestamp),
-        "defmivm.issueConfidentialNoteTransfer" => confidential::transfer(state, params, authorizer, timestamp),
-        "defmivm.issueConfidentialNoteReservation" => confidential::reserve(state, params, authorizer, timestamp),
-        "defmivm.issueConfidentialNoteFill" => application_settlement::confidential_fill(state, params, timestamp, application),
+        "defmivm.issueConfidentialAssetIdentity" => {
+            confidential::register_identity(state, params, authorizer)
+        }
+        "defmivm.issueConfidentialNote" => {
+            confidential::issue(state, params, authorizer, timestamp)
+        }
+        "defmivm.issueConfidentialNoteTransfer" => {
+            confidential::transfer(state, params, authorizer, timestamp)
+        }
+        "defmivm.issueConfidentialNoteReservation" => {
+            confidential::reserve(state, params, authorizer, timestamp)
+        }
+        "defmivm.issueConfidentialNoteFill" => {
+            application_settlement::confidential_fill(state, params, timestamp, application)
+        }
         "defmivm.issueStandingNotePool" => {
             register_standing_note_pool(state, params, authorizer, timestamp)
         }
@@ -2155,22 +2177,39 @@ fn insert_note(state: &mut State, output: &NoteOutput) -> Result<(), String> {
     insert_note_with_confidentiality(state, output, false)
 }
 
-fn insert_note_with_confidentiality(state: &mut State, output: &NoteOutput, confidential: bool) -> Result<(), String> {
+fn insert_note_with_confidentiality(
+    state: &mut State,
+    output: &NoteOutput,
+    confidential: bool,
+) -> Result<(), String> {
     output.validate()?;
     if confidential {
-        if !state.confidential.identities.contains_key(&id_key(&output.asset_id))
+        if !state
+            .confidential
+            .identities
+            .contains_key(&id_key(&output.asset_id))
             || !matches!(&output.encrypted_opening, zkpi_committee::standing_pool::NoteOpening::Recipient(e)
-                if e.ciphertext.len() == 108) {
-            return Err("confidential note requires a registered identity and encrypted asset metadata".into());
+                if e.ciphertext.len() == 108)
+        {
+            return Err(
+                "confidential note requires a registered identity and encrypted asset metadata"
+                    .into(),
+            );
         }
-    } else if !state.assets.get(&id_key(&output.asset_id)).is_some_and(|asset| asset.active) {
+    } else if !state
+        .assets
+        .get(&id_key(&output.asset_id))
+        .is_some_and(|asset| asset.active)
+    {
         return Err("note output belongs to an inactive or unknown asset".into());
     }
     let key = id_key(&output.note_id);
     if state.notes.contains_key(&key) {
         return Err("note output identifier was already used".into());
     }
-    if confidential { state.confidential.notes.insert(key.clone()); }
+    if confidential {
+        state.confidential.notes.insert(key.clone());
+    }
     state.notes.insert(
         key,
         NoteRecord {
@@ -2200,18 +2239,31 @@ fn issue_note(
     if timestamp == 0 {
         return Err("note issuance has no consensus timestamp".into());
     }
-    if state.operations.contains_key(&id_key(&issuance.operation_id))
-        || state.note_issuances.contains_key(&id_key(&issuance.issuance_nonce))
-        || state.notes.contains_key(&id_key(&issuance.output.note_id)) {
+    if state
+        .operations
+        .contains_key(&id_key(&issuance.operation_id))
+        || state
+            .note_issuances
+            .contains_key(&id_key(&issuance.issuance_nonce))
+        || state.notes.contains_key(&id_key(&issuance.output.note_id))
+    {
         return Err("note issuance reuses an operation, nonce, or note".into());
     }
-    let issuer = state.csd_issuers.get(&id_key(&issuance.issuer_id))
+    let issuer = state
+        .csd_issuers
+        .get(&id_key(&issuance.issuer_id))
         .ok_or_else(|| "note issuance names an unknown CSD issuer".to_string())?;
-    if issuer.status != "active" { return Err("CSD issuer is not active".into()); }
+    if issuer.status != "active" {
+        return Err("CSD issuer is not active".into());
+    }
     issuance.verify_issuer(&issuer.definition(issuance.issuer_id), timestamp)?;
     insert_note(state, &issuance.output)?;
-    state.note_issuances.insert(id_key(&issuance.issuance_nonce), statement);
-    state.operations.insert(id_key(&issuance.operation_id), statement);
+    state
+        .note_issuances
+        .insert(id_key(&issuance.issuance_nonce), statement);
+    state
+        .operations
+        .insert(id_key(&issuance.operation_id), statement);
     Ok(statement)
 }
 
@@ -6467,7 +6519,10 @@ fn grant_credit(
         .assets
         .get(&id_key(&grant.rail_asset_id))
         .is_some_and(|asset| asset.active)
-        && !state.confidential.identities.contains_key(&id_key(&grant.rail_asset_id))
+        && !state
+            .confidential
+            .identities
+            .contains_key(&id_key(&grant.rail_asset_id))
     {
         return Err("credit facility uses an inactive or unknown asset".into());
     }
@@ -6946,12 +7001,15 @@ fn settle(
     order.body()?;
     let statement = order.statement()?;
     authorize(state, params, statement, authorizer)?;
-    apply_settlement_order(state,&order,timestamp,statement)
+    apply_settlement_order(state, &order, timestamp, statement)
 }
 
 fn apply_settlement_order(
-    state:&mut State, order:&SettlementOrder, timestamp:u64, statement:[u8;32],
-) -> Result<[u8;32],String> {
+    state: &mut State,
+    order: &SettlementOrder,
+    timestamp: u64,
+    statement: [u8; 32],
+) -> Result<[u8; 32], String> {
     if timestamp > order.deadline {
         return Err("payment instruction has expired".into());
     }

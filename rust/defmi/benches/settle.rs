@@ -2,17 +2,17 @@
 
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
-use merlin::Transcript;
 use defmi::assets::AssetRegistry;
 use defmi::ledger::Ledger;
 use defmi::settlement::*;
+use merlin::Transcript;
+use rand::rngs::OsRng;
+use std::collections::BTreeMap;
+use std::time::Instant;
 use zkfmi_zk::pedersen::Pedersen;
 use zkfmi_zk::range::RangeCtx;
 use zkpi::handles::Identity;
 use zkpi::{deal_quorum, frost, Bounds, Issuer, Venue};
-use rand::rngs::OsRng;
-use std::collections::BTreeMap;
-use std::time::Instant;
 
 const QTY: u64 = 100;
 const PRICE: u64 = 99_990;

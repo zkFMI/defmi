@@ -2,11 +2,11 @@
 //! verification, not a stubbed accept/reject result.
 
 use curve25519_dalek::scalar::Scalar;
-use merlin::Transcript;
 use defmi::notes::{NoteLedger, Opening, Wallet};
+use merlin::Transcript;
+use rand_core::OsRng;
 use zkfmi_zk::pedersen::Pedersen;
 use zkfmi_zk::sigma::{prove_opening, verify_linear};
-use rand_core::OsRng;
 
 fn funded() -> (NoteLedger, Wallet, Pedersen, Opening) {
     let mut rng = OsRng;

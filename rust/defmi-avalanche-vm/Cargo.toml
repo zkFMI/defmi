@@ -7,9 +7,9 @@ publish = false
 description = "Non-EVM Avalanche custom VM for QOMM and DeFMI"
 
 [features]
-default = ["research-pqc-notes"]
+default = []
 research-cocode = ["dep:zkfmi-cosnark-trial"]
-# Post-quantum notes with hash-only proofs, for a fresh PQC-on network.
+# Opt-in experimental post-quantum notes with hash-only proofs (4,096-note cap; unaudited).
 research-pqc-notes = ["defmi/pqc-notes-research"]
 
 [dependencies]

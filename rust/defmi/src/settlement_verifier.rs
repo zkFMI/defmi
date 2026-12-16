@@ -5,8 +5,8 @@
 //! untrusted transaction. This object is registered on the DeFMI L1 before an
 //! RFQ epoch opens and is part of Avalanche consensus state.
 
-use zkpi::frost;
 use sha2::{Digest, Sha256};
+use zkpi::frost;
 
 const DOMAIN: &[u8] = b"QOMM:DEFMI:SETTLEMENT-VERIFIER:v2";
 const MAX_FROST_PACKAGE_BYTES: usize = 64 * 1024;
@@ -133,8 +133,8 @@ impl SettlementVerifierConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zkpi::deal_quorum;
     use rand_core::OsRng;
+    use zkpi::deal_quorum;
 
     #[test]
     fn config_is_canonical_and_keyed_by_venue_epoch() {

@@ -50,9 +50,9 @@ use std::collections::BTreeMap;
 
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
-use zkfmi_zk::pedersen::Pedersen;
 use rand_core::{CryptoRng, RngCore};
 use zkfmi_crypto::{hybrid::signature::HybridSigner, key::KeyPurpose, traits::Signer};
+use zkfmi_zk::pedersen::Pedersen;
 
 use crate::reconcile::{
     check, check_positions, locate_break, prove, Attestation, BreakSearch, Reconciliation,

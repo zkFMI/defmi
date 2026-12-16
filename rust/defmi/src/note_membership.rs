@@ -7,13 +7,13 @@
 use crate::notes::Note;
 use curve25519_dalek::{constants::RISTRETTO_BASEPOINT_POINT as G, RistrettoPoint, Scalar};
 use merlin::Transcript;
-use zkfmi_zk::pedersen::Pedersen;
 use rand_core::{CryptoRng, RngCore};
 use sha2::{Digest, Sha512};
 use std::sync::OnceLock;
 use triptych::parallel::{
     TriptychInputSet, TriptychParameters, TriptychProof, TriptychStatement, TriptychWitness,
 };
+use zkfmi_zk::pedersen::Pedersen;
 
 const MAX_RING: usize = 4096;
 const MAX_PROOF: usize = 8 + 32 * (8 + 4 * 12);

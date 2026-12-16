@@ -7,7 +7,6 @@ use defmi::netting::Mode as NetMode;
 use defmi_harness::defmi_cycle::one_cycle;
 use defmi_harness::{parse_value, timing_summary, write_pretty_json, HarnessResult};
 use qomm_sim::deterministic_random::DeterministicRng;
-use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 use rand::rngs::OsRng;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -15,6 +14,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Instant;
 use zkfmi_crypto::{hybrid::signature::HybridSigner, traits::Signer};
+use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 
 struct Options {
     trades: Vec<usize>,

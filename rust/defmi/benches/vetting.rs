@@ -9,9 +9,9 @@
 
 use curve25519_dalek::scalar::Scalar;
 use defmi::vetting::{check_membership, handle_of, prove_membership, Operator, Roll};
+use rand::rngs::OsRng;
 use zkfmi_measure::{hosts, time_ms};
 use zkfmi_zk::pedersen::Pedersen;
-use rand::rngs::OsRng;
 
 const COHORT: &[u8] = b"JP/broker/tier3";
 const REPEATS: usize = 200;

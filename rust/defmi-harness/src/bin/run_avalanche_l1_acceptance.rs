@@ -1,12 +1,12 @@
 //! End-to-end acceptance for the QOMM Rust VM under AvalancheGo consensus.
 
-use ed25519_dalek::SigningKey;
 use defmi::avalanche::{AvalancheClient, AvalancheRpcClient, FacilityAvalancheBridge};
 use defmi::facility::{
     AccountOpening, AssetDefinition, AssetKind, DefmiFacility, QuorumApproval, QuorumAuthorizer,
     SettlementOrder, StateLeg,
 };
 use defmi_harness::{next_value, HarnessResult};
+use ed25519_dalek::SigningKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -307,8 +307,7 @@ fn committee(
     QuorumAuthorizer,
     BTreeMap<String, defmi::governance::GovernanceSigner>,
 )> {
-    let keys =
-        defmi::governance::public_development_keys().map_err(|error| error.to_string())?;
+    let keys = defmi::governance::public_development_keys().map_err(|error| error.to_string())?;
     let nodes = keys
         .iter()
         .map(|(name, key)| (name.clone(), key.verifying_key()))

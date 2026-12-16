@@ -189,13 +189,17 @@ pub struct OptimisticAccountSettlement {
     pub reference: OptimisticSettlementReference,
 }
 impl OptimisticAccountSettlement {
-    pub fn statement(&self) -> Result<[u8;32],String> {
+    pub fn statement(&self) -> Result<[u8; 32], String> {
         self.order.body()?;
-        if self.reference.claim==ZERO || self.reference.output_root==ZERO
-            || self.reference.output_root!=self.order.market_statement_digest
-            || self.reference.public_output.is_empty() || self.reference.public_output.len()>MAX_PROOF_BYTES
-        { return Err("account settlement differs from its optimistic transition".into()); }
-        zkpi_committee::optimistic::command_digest("account_settlement",self)
+        if self.reference.claim == ZERO
+            || self.reference.output_root == ZERO
+            || self.reference.output_root != self.order.market_statement_digest
+            || self.reference.public_output.is_empty()
+            || self.reference.public_output.len() > MAX_PROOF_BYTES
+        {
+            return Err("account settlement differs from its optimistic transition".into());
+        }
+        zkpi_committee::optimistic::command_digest("account_settlement", self)
     }
 }
 
@@ -239,11 +243,17 @@ impl ApplicationNoteFill {
             batch.validate()?;
         }
         if let Some(reference) = &self.optimistic {
-            if reference.claim == ZERO || reference.output_root == ZERO
-                || reference.public_output.is_empty() || reference.public_output.len() > MAX_PROOF_BYTES
+            if reference.claim == ZERO
+                || reference.output_root == ZERO
+                || reference.public_output.is_empty()
+                || reference.public_output.len() > MAX_PROOF_BYTES
                 || reference.context.application != self.scope.venue_id
                 || reference.context.network != self.scope.defmi_id
-            { return Err("optimistic application settlement has another scope or an empty output".into()); }
+            {
+                return Err(
+                    "optimistic application settlement has another scope or an empty output".into(),
+                );
+            }
         }
         if !matches!(self.version, 2 | 3)
             || [
@@ -311,7 +321,9 @@ impl ApplicationNoteFill {
         archived: bool,
     ) -> Result<VerifiedApplicationFill, String> {
         if self.version != 2 {
-            return Err("confidential application fill requires its full confidential wrapper".into());
+            return Err(
+                "confidential application fill requires its full confidential wrapper".into(),
+            );
         }
         let statement = self.signing_message()?;
         self.verify_certificate_and_body(expected_scope, now, archived, statement, false)
@@ -321,10 +333,16 @@ impl ApplicationNoteFill {
     /// verifies its additional asset/value links. Legacy public entry points
     /// cannot dispatch a v3 certificate without those proofs.
     pub(crate) fn verify_confidential(
-        &self, expected_scope: &ApplicationReserveScope, now: u64, statement: [u8; 32],
+        &self,
+        expected_scope: &ApplicationReserveScope,
+        now: u64,
+        statement: [u8; 32],
     ) -> Result<VerifiedApplicationFill, String> {
-        if self.version != 3 || self.batch.is_some()
-            || self.asset_link_announcement != ZERO || self.asset_link_response != ZERO {
+        if self.version != 3
+            || self.batch.is_some()
+            || self.asset_link_announcement != ZERO
+            || self.asset_link_response != ZERO
+        {
             return Err("confidential fill has a legacy link, batch or version".into());
         }
         self.signing_message()?;
@@ -332,12 +350,22 @@ impl ApplicationNoteFill {
     }
 
     pub(crate) fn verify_unsigned_confidential(
-        &self, expected_scope: &ApplicationReserveScope, now: u64, statement: [u8; 32],
+        &self,
+        expected_scope: &ApplicationReserveScope,
+        now: u64,
+        statement: [u8; 32],
     ) -> Result<VerifiedApplicationFill, String> {
-        if self.version != 3 || self.batch.is_some() || !self.signature.is_empty()
-            || self.pq_authorization.is_some() || &self.scope != expected_scope
-            || self.asset_link_announcement != ZERO || self.asset_link_response != ZERO {
-            return Err("unsigned confidential fill has another scope, legacy link or certificate".into());
+        if self.version != 3
+            || self.batch.is_some()
+            || !self.signature.is_empty()
+            || self.pq_authorization.is_some()
+            || &self.scope != expected_scope
+            || self.asset_link_announcement != ZERO
+            || self.asset_link_response != ZERO
+        {
+            return Err(
+                "unsigned confidential fill has another scope, legacy link or certificate".into(),
+            );
         }
         self.signing_message()?;
         let public = expected_scope.verify_committee(&self.committee_public, &self.pq_committee)?;
@@ -345,8 +373,12 @@ impl ApplicationNoteFill {
     }
 
     fn verify_certificate_and_body(
-        &self, expected_scope: &ApplicationReserveScope, now: u64, archived: bool,
-        statement: [u8; 32], confidential: bool,
+        &self,
+        expected_scope: &ApplicationReserveScope,
+        now: u64,
+        archived: bool,
+        statement: [u8; 32],
+        confidential: bool,
     ) -> Result<VerifiedApplicationFill, String> {
         if &self.scope != expected_scope {
             return Err("application fill committee or scope is not the pre-authorized one".into());
@@ -382,14 +414,16 @@ impl ApplicationNoteFill {
         now: u64,
     ) -> Result<(), String> {
         let statement = self.signing_message()?;
-        if self.version != 2 || !self.signature.is_empty()
+        if self.version != 2
+            || !self.signature.is_empty()
             || self.pq_authorization.is_some()
             || &self.scope != expected_scope
         {
             return Err("unsigned application fill has another scope, key, or a signature".into());
         }
         let public = expected_scope.verify_committee(&self.committee_public, &self.pq_committee)?;
-        self.verify_body(statement, public, now, false, false).map(|_| ())
+        self.verify_body(statement, public, now, false, false)
+            .map(|_| ())
     }
 
     fn verify_body(
@@ -428,8 +462,15 @@ impl ApplicationNoteFill {
                 announcement: point(self.asset_link_announcement)?,
                 response: scalar(self.asset_link_response)?,
             };
-            if !asset_link::verify(&key, &self.securities_asset, &instruction.asset_commitment, &link) {
-                return Err("application zkPI asset differs from its canonical securities rail".into());
+            if !asset_link::verify(
+                &key,
+                &self.securities_asset,
+                &instruction.asset_commitment,
+                &link,
+            ) {
+                return Err(
+                    "application zkPI asset differs from its canonical securities rail".into(),
+                );
             }
         }
         let securities_delta = scalar(self.securities.reserve_reblinding)?;

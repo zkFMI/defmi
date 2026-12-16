@@ -1,0 +1,124 @@
+{
+  "format": "zkfmi-workflow/v1",
+  "application": "group-netting",
+  "version": 2,
+  "visibility": "validator_visible",
+  "initial_phase": "new",
+  "phases": [
+    "new",
+    "recorded",
+    "netted",
+    "payment_pending",
+    "settled",
+    "archived"
+  ],
+  "resources": {},
+  "roles": {
+    "accounting": 1,
+    "treasury": 1,
+    "bank_adapter": 1
+  },
+  "transitions": {
+    "record": {
+      "from": "new",
+      "to": "recorded",
+      "roles": [
+        "accounting"
+      ],
+      "inputs": {},
+      "moves": [],
+      "clearing": {
+        "kind": "record_obligation",
+        "unit": "jpy"
+      }
+    },
+    "net": {
+      "from": "new",
+      "to": "netted",
+      "roles": [
+        "treasury"
+      ],
+      "inputs": {},
+      "moves": [],
+      "clearing": {
+        "kind": "net_obligations",
+        "unit": "jpy"
+      }
+    },
+    "dispatch": {
+      "from": "netted",
+      "to": "payment_pending",
+      "roles": [
+        "treasury"
+      ],
+      "inputs": {},
+      "moves": [],
+      "clearing": {
+        "kind": "dispatch_payments",
+        "channel": "bank-file"
+      }
+    },
+    "result": {
+      "from": "payment_pending",
+      "to": "payment_pending",
+      "roles": [
+        "bank_adapter"
+      ],
+      "inputs": {},
+      "moves": [],
+      "clearing": {
+        "kind": "record_payment_result",
+        "channel": "bank-file"
+      }
+    },
+    "close": {
+      "from": "payment_pending",
+      "to": "settled",
+      "roles": [
+        "treasury"
+      ],
+      "inputs": {},
+      "moves": [],
+      "clearing": {
+        "kind": "close_batch"
+      }
+    },
+    "control": {
+      "from": "recorded",
+      "to": "recorded",
+      "roles": [
+        "accounting"
+      ],
+      "inputs": {},
+      "moves": [],
+      "clearing": {
+        "kind": "control_obligation"
+      }
+    },
+    "archive": {
+      "from": "settled",
+      "to": "archived",
+      "roles": [
+        "treasury"
+      ],
+      "inputs": {},
+      "moves": [],
+      "clearing": {
+        "kind": "archive_batch"
+      }
+    },
+    "bind-token": {
+      "from": "payment_pending",
+      "to": "payment_pending",
+      "roles": [
+        "treasury"
+      ],
+      "inputs": {},
+      "moves": [],
+      "clearing": {
+        "kind": "bind_token_transaction",
+        "channel": "bank-file"
+      }
+    }
+  }
+}

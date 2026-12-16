@@ -1,12 +1,6 @@
 #![cfg(feature = "avalanche")]
 
 use curve25519_dalek::scalar::Scalar;
-use dekyx_core::{
-    AnonymousPresentation, CredentialIssuer, CredentialRequest, CredentialWitness, DeKyxVerifier,
-    EligibilityRequirement, IssuerDefinition, IssuerRegistry, IssuerStatus, PresentationContext,
-    Qualification, SubjectKind,
-};
-use ed25519_dalek::SigningKey;
 use defmi::application_reservation::{
     ApplicationIdentityEvidence, ApplicationReserveMandate, ApplicationReserveScope,
     VerifiedApplicationNoteReservation,
@@ -15,9 +9,15 @@ use defmi::facility::{
     CreditFacilityRelationProof, CreditFacilityTransition, CreditTransitionKind, ZERO,
 };
 use defmi::notes::{NoteLedger, Wallet};
-use zkfmi_zk::pedersen::Pedersen;
+use dekyx_core::{
+    AnonymousPresentation, CredentialIssuer, CredentialRequest, CredentialWitness, DeKyxVerifier,
+    EligibilityRequirement, IssuerDefinition, IssuerRegistry, IssuerStatus, PresentationContext,
+    Qualification, SubjectKind,
+};
+use ed25519_dalek::SigningKey;
 use rand_core::OsRng;
 use std::collections::BTreeSet;
+use zkfmi_zk::pedersen::Pedersen;
 
 /// Real DeKYX issuance + holder proof + anonymous-note ownership + credit
 /// proof. This is a private approval-boundary test, not live L1 evidence.

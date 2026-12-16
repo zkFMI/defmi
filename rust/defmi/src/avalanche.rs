@@ -54,11 +54,7 @@ use zkpi_proofs::opening_envelope::{EncryptedOpeningShare, OpeningEnvelope};
 use zkpi_proofs::price_limit::PriceLimitProof;
 
 const MAX_RESPONSE: usize = 1_048_576;
-// Local Avalanche networks can legitimately take longer than one proposer
-// interval to move a submitted transaction from pending to a terminal state.
-// A caller must never mistake an observation timeout for consensus rejection:
-// keep polling long enough to obtain an accepted or rejected receipt.
-const CONSENSUS_ACCEPTANCE_TIMEOUT: Duration = Duration::from_secs(180);
+// Live operations observe the same transaction until consensus decides it.
 const CONSENSUS_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1805,6 +1801,15 @@ fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn http_post(endpoint: &Endpoint, body: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+    http_post_with_tls(endpoint, body, timeout, true)
+}
+
+fn http_post_with_tls(
+    endpoint: &Endpoint,
+    body: &[u8],
+    timeout: Duration,
+    require_hybrid: bool,
+) -> Result<Vec<u8>, String> {
     let tcp = TcpStream::connect((endpoint.host.as_str(), endpoint.port))
         .map_err(|error| format!("Avalanche RPC transport failed: {error}"))?;
     tcp.set_read_timeout(Some(timeout))
@@ -1814,8 +1819,16 @@ fn http_post(endpoint: &Endpoint, body: &[u8], timeout: Duration) -> Result<Vec<
     let mut stream: Box<dyn ReadWrite> = if endpoint.tls {
         let mut builder =
             SslConnector::builder(SslMethod::tls_client()).map_err(|error| error.to_string())?;
-        zkfmi_crypto::tls::require_pqc_transport(&mut builder, SslVerifyMode::PEER)
-            .map_err(|error| format!("Avalanche RPC hybrid TLS configuration failed: {error}"))?;
+        if require_hybrid {
+            zkfmi_crypto::tls::require_pqc_transport(&mut builder, SslVerifyMode::PEER).map_err(
+                |error| format!("Avalanche RPC hybrid TLS configuration failed: {error}"),
+            )?;
+        } else {
+            builder.set_verify(SslVerifyMode::PEER);
+            builder
+                .set_min_proto_version(Some(openssl::ssl::SslVersion::TLS1_2))
+                .map_err(|error| error.to_string())?;
+        }
 
         builder
             .set_default_verify_paths()
@@ -1927,6 +1940,60 @@ fn journal_issued_transition(method: &str, params: &Value) {
         .is_err()
     {
         eprintln!("defmi: could not journal {method} under {directory}");
+    }
+}
+
+/// Public C-Chain asset queries use the public network's HTTPS boundary. This
+/// client cannot carry native DeFMI methods, private MPC messages or governance
+/// requests; the native client continues to require hybrid TLS.
+pub struct PublicEvmRpcClient(AvalancheRpcClient);
+
+impl PublicEvmRpcClient {
+    pub fn new(endpoint: &str, timeout: Duration) -> Result<Self, String> {
+        if timeout.is_zero() {
+            return Err("RPC timeout must be positive".into());
+        }
+        let parsed = parse_endpoint(endpoint, false)?;
+        let client =
+            AvalancheRpcClient::with_transport(endpoint, timeout, false, move |body, timeout| {
+                http_post_with_tls(&parsed, body, timeout, false)
+            })?;
+        Ok(Self(client))
+    }
+    pub fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        if !matches!(
+            method,
+            "eth_chainId"
+                | "eth_getBlockByNumber"
+                | "eth_getCode"
+                | "eth_getStorageAt"
+                | "eth_call"
+                | "eth_estimateGas"
+                | "eth_getTransactionCount"
+                | "eth_getBalance"
+                | "eth_gasPrice"
+                | "eth_maxPriorityFeePerGas"
+                | "eth_getTransactionReceipt"
+                | "eth_getTransactionByHash"
+                | "eth_getLogs"
+        ) {
+            return Err("method is not a public EVM asset query".into());
+        }
+        self.0.call(method, params)
+    }
+    /// Separate mutation entry point. The caller must validate the signed
+    /// transaction's chain, sender, instruction and fee bounds before broadcast.
+    pub fn broadcast_signed_transaction(&self, raw: &str) -> Result<Value, String> {
+        let bytes = hex::decode(
+            raw.strip_prefix("0x")
+                .ok_or("raw transaction requires 0x prefix")?,
+        )
+        .map_err(|_| "invalid raw transaction hex")?;
+        if bytes.is_empty() || bytes.len() > 128 * 1024 {
+            return Err("invalid raw transaction size".into());
+        }
+        self.0
+            .call("eth_sendRawTransaction", serde_json::json!([raw]))
     }
 }
 
@@ -2686,6 +2753,12 @@ pub trait AvalancheClient: Send + Sync {
         timeout: Duration,
         poll: Duration,
     ) -> Result<AcceptedTransition, String>;
+
+    /// Observe an issued transaction until consensus accepts or rejects it.
+    /// Implementations must not reissue the transaction while observing it.
+    fn wait_finality(&self, tx_id: &str, poll: Duration) -> Result<AcceptedTransition, String> {
+        self.wait_accepted(tx_id, Duration::MAX, poll)
+    }
 }
 
 impl AvalancheClient for AvalancheRpcClient {
@@ -3447,7 +3520,22 @@ impl AvalancheClient for AvalancheRpcClient {
         timeout: Duration,
         poll: Duration,
     ) -> Result<AcceptedTransition, String> {
-        if timeout.is_zero() || poll.is_zero() {
+        self.observe_finality(tx_id, Some(timeout), poll)
+    }
+
+    fn wait_finality(&self, tx_id: &str, poll: Duration) -> Result<AcceptedTransition, String> {
+        self.observe_finality(tx_id, None, poll)
+    }
+}
+
+impl AvalancheRpcClient {
+    fn observe_finality(
+        &self,
+        tx_id: &str,
+        timeout: Option<Duration>,
+        poll: Duration,
+    ) -> Result<AcceptedTransition, String> {
+        if timeout.is_some_and(|limit| limit.is_zero()) || poll.is_zero() {
             return Err("acceptance timeout and polling interval must be positive".into());
         }
         let started = Instant::now();
@@ -3468,7 +3556,7 @@ impl AvalancheClient for AvalancheRpcClient {
                 Some("pending" | "processing" | "unknown") => {}
                 other => return Err(format!("L1 returned unknown transaction status {other:?}")),
             }
-            if started.elapsed() >= timeout {
+            if timeout.is_some_and(|limit| started.elapsed() >= limit) {
                 return Err(format!(
                     "Avalanche transaction {tx_id} was not accepted in time"
                 ));
@@ -3652,11 +3740,9 @@ impl<'a, C: AvalancheClient> AvalancheNoteBridge<'a, C> {
         // retried byte-for-byte, while a different transaction signed over a
         // stale root still fails closed.
         let transaction = issue(self.client, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         if accepted.statement != statement || accepted.before_root != before {
             return Err("Avalanche accepted a different note transition or pre-state".into());
         }
@@ -3988,11 +4074,9 @@ impl<'a, C: AvalancheClient> AvalancheNoteBridge<'a, C> {
         // an exact retry must find its previous accepted transaction even if
         // the chain has advanced since the client lost the receipt.
         let transaction = issue(self.client)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         if transaction.is_empty()
             || accepted.tx_id != transaction
             || accepted.statement != statement
@@ -4164,11 +4248,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let statement = asset.statement()?;
         self.require_approval(&statement, &before, approval)?;
         let transaction = self.client.issue_asset(asset, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         self.facility.register_asset(asset, approval)?;
         if self.facility.state_root()? != accepted.after_root {
@@ -4186,11 +4268,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let statement = opening.statement()?;
         self.require_approval(&statement, &before, approval)?;
         let transaction = self.client.issue_account(opening, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         self.facility.open_account(opening, approval)?;
         if self.facility.state_root()? != accepted.after_root {
@@ -4208,11 +4288,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let statement = guarantor.statement()?;
         self.require_approval(&statement, &before, approval)?;
         let transaction = self.client.issue_guarantor(guarantor, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         self.facility.register_guarantor(guarantor, approval)?;
         if self.facility.state_root()? != accepted.after_root {
@@ -4231,11 +4309,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let statement = grant.statement()?;
         self.require_approval(&statement, &before, approval)?;
         let transaction = self.client.issue_credit_grant(grant, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let snapshot = self.facility.grant_credit_facility(grant, approval, now)?;
         if self.facility.state_root()? != accepted.after_root {
@@ -4259,11 +4335,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let transaction = self
             .client
             .issue_admission_committee(plan, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         self.facility
             .register_admission_committee(plan, approval, now)?;
@@ -4288,11 +4362,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let transaction = self
             .client
             .issue_settlement_verifier(config, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         self.facility
             .register_settlement_verifier(config, approval, now)?;
@@ -4319,11 +4391,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let transaction =
             self.client
                 .issue_admission_batch(plan, admission_lanes, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let snapshot =
             self.facility
@@ -4350,11 +4420,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let transaction = self
             .client
             .issue_admission_advance(advance, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let snapshot = self
             .facility
@@ -4379,11 +4447,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let transaction = self
             .client
             .issue_credit_transition(transition, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let snapshot =
             self.facility
@@ -4438,11 +4504,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
             approval,
             before,
         )?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let snapshot = crate::product::reserve_maker(
             self.facility,
@@ -4511,11 +4575,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
             approval,
             before,
         )?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let snapshot = crate::product::reserve_taker(
             self.facility,
@@ -4553,11 +4615,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let transaction = self
             .client
             .issue_credit_amendment(amendment, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let snapshot =
             self.facility
@@ -4580,11 +4640,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let transaction = self
             .client
             .issue_credit_control(control, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let snapshot = self
             .facility
@@ -4620,11 +4678,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
             now,
         )?;
         let transaction = self.client.issue_product_release(order, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let receipt = crate::product::release_reservation(
             self.facility,
@@ -4653,11 +4709,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let statement = order.statement()?;
         self.require_approval(&statement, &before, approval)?;
         let transaction = self.client.issue_settlement(order, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let receipt = self.facility.settle(order, approval, now)?;
         if receipt.before_root != accepted.before_root || receipt.after_root != accepted.after_root
@@ -4724,11 +4778,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let transaction = self
             .client
             .issue_product_settlement(order, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let receipt = crate::product::settle_product(
             self.facility,
@@ -4808,11 +4860,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let transaction = self
             .client
             .issue_product_settlement(order, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         let receipt = crate::product::settle_product_threshold(
             self.facility,
@@ -4891,11 +4941,9 @@ impl<'a, C: AvalancheClient> FacilityAvalancheBridge<'a, C> {
         let transaction = self
             .client
             .issue_product_settlement_batch(batch, &orders, approval, before)?;
-        let accepted = self.client.wait_accepted(
-            &transaction,
-            CONSENSUS_ACCEPTANCE_TIMEOUT,
-            CONSENSUS_POLL_INTERVAL,
-        )?;
+        let accepted = self
+            .client
+            .wait_finality(&transaction, CONSENSUS_POLL_INTERVAL)?;
         Self::check(&accepted, &statement, &before)?;
         Ok(accepted)
     }

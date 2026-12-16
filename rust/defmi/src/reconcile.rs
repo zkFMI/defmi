@@ -42,11 +42,11 @@ use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::{Identity, VartimeMultiscalarMul};
 use merlin::Transcript;
-use zkfmi_zk::pedersen::Pedersen;
-use zkfmi_zk::sigma::{prove_zero_opening, verify_zero_opening, OpeningProof};
 use rand_core::{CryptoRng, RngCore};
 use sha2::{Digest, Sha256};
 use zkfmi_crypto::{hybrid::signature::HybridVerifier, key::KeyPurpose, traits::Verifier};
+use zkfmi_zk::pedersen::Pedersen;
+use zkfmi_zk::sigma::{prove_zero_opening, verify_zero_opening, OpeningProof};
 
 pub const RECONCILE_DOMAIN: &[u8] = b"QOMM:DEFMI:RECONCILE:v1";
 

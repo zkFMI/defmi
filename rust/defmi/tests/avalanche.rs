@@ -403,6 +403,73 @@ fn wait_accepted_treats_unknown_as_transient_consensus_state() {
 }
 
 #[test]
+fn wait_finality_observes_one_transaction_until_a_consensus_decision() {
+    for terminal in ["accepted", "rejected"] {
+        let index = AtomicUsize::new(0);
+        let client = AvalancheRpcClient::with_transport(
+            "http://127.0.0.1:9650/ext/bc/id",
+            Duration::from_secs(1),
+            true,
+            move |request, _| {
+                let request: Value = serde_json::from_slice(request).unwrap();
+                assert_eq!(request["method"], "defmivm.txStatus");
+                assert_eq!(request["params"]["txID"], "existing-tx");
+                let result = match index.fetch_add(1, Ordering::Relaxed) {
+                    0 => json!({"status": "unknown"}),
+                    1 => json!({"status": "pending"}),
+                    2 => json!({"status": "processing"}),
+                    _ => json!({
+                        "status": terminal,
+                        "txID": "existing-tx",
+                        "blockID": "block",
+                        "height": 9,
+                        "statement": "11".repeat(32),
+                        "beforeRoot": "22".repeat(32),
+                        "afterRoot": "33".repeat(32),
+                        "reason": "consensus decision",
+                    }),
+                };
+                Ok(serde_json::to_vec(&json!({
+                    "jsonrpc": "2.0", "id": request["id"], "result": result,
+                }))
+                .unwrap())
+            },
+        )
+        .unwrap();
+        let result = client.wait_finality("existing-tx", Duration::from_millis(1));
+        if terminal == "accepted" {
+            assert_eq!(result.unwrap().height, 9);
+        } else {
+            assert!(result
+                .unwrap_err()
+                .contains("consensus rejected transaction existing-tx"));
+        }
+    }
+}
+
+#[test]
+fn explicitly_bounded_acceptance_observation_still_expires() {
+    let client = AvalancheRpcClient::with_transport(
+        "http://127.0.0.1:9650/ext/bc/id",
+        Duration::from_secs(1),
+        true,
+        |request, _| {
+            let request: Value = serde_json::from_slice(request).unwrap();
+            Ok(serde_json::to_vec(&json!({
+                "jsonrpc": "2.0", "id": request["id"],
+                "result": {"status": "pending"},
+            }))
+            .unwrap())
+        },
+    )
+    .unwrap();
+    assert!(client
+        .wait_accepted("tx", Duration::from_millis(1), Duration::from_millis(1))
+        .unwrap_err()
+        .contains("was not accepted in time"));
+}
+
+#[test]
 fn rpc_reads_one_root_consistent_account_free_authoring_snapshot() {
     let root = h("canonical-root");
     let asset = h("asset:JPY");

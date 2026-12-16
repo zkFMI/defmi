@@ -24,9 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "on" => PqcMode::On,
                     "off" => PqcMode::Off,
                     other => {
-                        return Err(
-                            format!("invalid mode '{other}'; expected 'on' or 'off'").into()
-                        )
+                        return Err(format!("invalid mode '{other}'; expected 'on' or 'off'").into())
                     }
                 };
                 i += 2;

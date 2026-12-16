@@ -139,7 +139,9 @@ impl Action {
             BEGIN_METHOD | LEGACY_BEGIN_METHOD => {
                 decode(read("transition")?, "transition").map(Action::begin)
             }
-            CHUNK_METHOD | LEGACY_CHUNK_METHOD => decode(read("chunk")?, "chunk").map(Action::Chunk),
+            CHUNK_METHOD | LEGACY_CHUNK_METHOD => {
+                decode(read("chunk")?, "chunk").map(Action::Chunk)
+            }
             COMMIT_METHOD | LEGACY_COMMIT_METHOD => reference(read("commit")?).map(Action::Commit),
             ABORT_METHOD | LEGACY_ABORT_METHOD => reference(read("abort")?).map(Action::Abort),
             _ => Err(format!("{method} is not a PQC note transaction")),

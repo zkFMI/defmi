@@ -21,9 +21,9 @@ use bulletproofs::PedersenGens;
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
 use merlin::Transcript;
+use rand_core::{CryptoRng, RngCore};
 use zkfmi_zk::oneofmany::{self, GkProof};
 use zkfmi_zk::pedersen::{asset_tag, Pedersen};
-use rand_core::{CryptoRng, RngCore};
 
 #[derive(Clone)]
 pub struct BlindedTag {

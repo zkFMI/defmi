@@ -14,11 +14,11 @@ use std::collections::BTreeMap;
 use curve25519_dalek::scalar::Scalar;
 use defmi::ccp::*;
 use defmi::credit::CreditCtx;
-use zkfmi_measure::{hosts, time_us, Summary};
-use zkfmi_zk::pedersen::Pedersen;
 use rand::rngs::OsRng;
 use rand::Rng;
 use zkfmi_crypto::{hybrid::signature::HybridSigner, traits::Signer};
+use zkfmi_measure::{hosts, time_us, Summary};
+use zkfmi_zk::pedersen::Pedersen;
 
 const ASSET: &str = "an instrument";
 const PARTICIPANTS: usize = 8;
@@ -61,7 +61,8 @@ fn build(edges: usize, key: &Pedersen) -> (Vec<SignedObligation>, BTreeMap<Vec<u
 
 fn main() {
     let mut rng = OsRng;
-    let key = Pedersen::new(b"qomm:defmi:v1").with_value_generator(zkfmi_zk::pedersen::asset_tag(7));
+    let key =
+        Pedersen::new(b"qomm:defmi:v1").with_value_generator(zkfmi_zk::pedersen::asset_tag(7));
     let base = Pedersen::new(b"qomm:defmi:v1");
     let ctx = CreditCtx::new(base.clone(), 64);
 

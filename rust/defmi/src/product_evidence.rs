@@ -15,9 +15,7 @@ use zkpi_committee::order::{decode_execution_attestations, encode_execution_atte
 use zkpi_committee::proof_codec::{
     decode_dvp_proofs, decode_threshold_range, encode_dvp_proofs, encode_threshold_range,
 };
-use zkpi_committee::quote_authorization::{
-    decode_quote_authorization, encode_quote_authorization,
-};
+use zkpi_committee::quote_authorization::{decode_quote_authorization, encode_quote_authorization};
 
 const MAX_TYPED_BYTES: usize = 512 * 1024;
 const MAX_QUOTE_BYTES: usize = 768 * 1024;

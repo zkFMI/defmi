@@ -3,8 +3,8 @@
 use curve25519_dalek::scalar::Scalar;
 use defmi::assets::AssetRegistry;
 use defmi::notes::*;
-use zkfmi_zk::pedersen::Pedersen;
 use rand::rngs::OsRng;
+use zkfmi_zk::pedersen::Pedersen;
 
 const BITS: usize = 32;
 const RING: usize = 8;

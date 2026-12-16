@@ -3,8 +3,8 @@
 
 use curve25519_dalek::scalar::Scalar;
 use defmi::ledger::Ledger;
-use zkfmi_zk::pedersen::Pedersen;
 use rand::rngs::OsRng;
+use zkfmi_zk::pedersen::Pedersen;
 
 #[test]
 fn one_checked_transfer_settles_and_an_exact_replay_is_refused() {

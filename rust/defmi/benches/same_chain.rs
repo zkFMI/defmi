@@ -29,12 +29,12 @@ use curve25519_dalek::scalar::Scalar;
 use defmi::chain::{Call, ChainState, Delta, Observable};
 use defmi::ledger::{Ledger, Transfer};
 use defmi::pvp::Swap;
-use zkfmi_measure::{hosts, Summary};
-use zkfmi_zk::pedersen::Pedersen;
-use zkpi::handles::Identity;
 use rand::rngs::OsRng;
 use std::collections::BTreeMap;
 use std::time::Instant;
+use zkfmi_measure::{hosts, Summary};
+use zkfmi_zk::pedersen::Pedersen;
+use zkpi::handles::Identity;
 
 const BITS: usize = 32;
 const AMOUNT: u64 = 1_000;

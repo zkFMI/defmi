@@ -1,3 +1,4 @@
+#![cfg(feature = "research-pqc-notes")]
 //! End-to-end DeFMI VM test driving the full post-quantum note lifecycle through
 //! mainline `defmivm.issuePqcNote*` transactions:
 //!   1. Issue (securities + cash)
@@ -9,9 +10,7 @@ use std::collections::BTreeMap;
 
 use defmi::facility::QuorumAuthorizer;
 use defmi::governance::{public_development_keys_for_policy, GovernanceSigner};
-use defmi::pqc_notes::proof::{
-    self, Basis, Escrow, IssuanceTerms, Recipient, SpentNote, Window,
-};
+use defmi::pqc_notes::proof::{self, Basis, Escrow, IssuanceTerms, Recipient, SpentNote, Window};
 use defmi::pqc_notes::venue::{self, FillShares, FillTerms};
 use defmi::pqc_notes::{Digest512, NoteOpening, ReleaseReason, SpendingKey};
 use defmi_avalanche_vm::research_pqc_notes::{
@@ -83,14 +82,9 @@ impl TestChain {
             .iter()
             .map(|(node, signer)| (node.clone(), signer.verifying_key()))
             .collect();
-        let authorizer = QuorumAuthorizer::new_for_deployment(
-            nodes,
-            3,
-            1,
-            "defmi-pqc-venue-e2e",
-            policy(),
-        )
-        .unwrap();
+        let authorizer =
+            QuorumAuthorizer::new_for_deployment(nodes, 3, 1, "defmi-pqc-venue-e2e", policy())
+                .unwrap();
         let quorum_signers = signers.into_iter().take(3).collect();
         Self {
             state: State {
@@ -332,7 +326,10 @@ fn full_pqc_note_venue_lifecycle_issue_reserve_fill_cancel_and_expire() {
     let queried = chain
         .state
         .research_pqc_notes
-        .query("defmivm.pqcReservation", &json!({ "reservationId": sec_res_op }))
+        .query(
+            "defmivm.pqcReservation",
+            &json!({ "reservationId": sec_res_op }),
+        )
         .unwrap();
     assert!(queried["reservation"].is_object());
 

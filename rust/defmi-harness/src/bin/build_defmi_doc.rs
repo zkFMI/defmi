@@ -3,11 +3,11 @@
 use defmi_harness::{
     comma_i64, measurement_value, render_measurement, repo_root, value_display, HarnessResult,
 };
-use zkfmi_measure::hosts::label;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use zkfmi_measure::hosts::label;
 
 struct Document(Vec<String>);
 

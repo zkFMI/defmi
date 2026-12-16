@@ -13,10 +13,10 @@ use curve25519_dalek::scalar::Scalar;
 use defmi::notes::NoteLedger;
 use defmi::reconcile::{check, check_positions, locate_break, prove, Attestation};
 use defmi::viewing::{scan_scope, scope_commitments, total_seen, ScopedWallet};
-use zkfmi_measure::{hosts, time_us};
-use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 use rand::rngs::OsRng;
 use rand::Rng;
+use zkfmi_measure::{hosts, time_us};
+use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 
 fn shell(program: &str, args: &[&str]) -> String {
     std::process::Command::new(program)

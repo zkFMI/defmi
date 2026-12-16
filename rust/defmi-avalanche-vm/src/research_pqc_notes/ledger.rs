@@ -84,18 +84,10 @@ pub struct NoteReceipt {
     #[serde(default)]
     pub committed_height: u64,
     /// CB58 transaction ID of the commit transaction, preserved across state-sync.
-    #[serde(
-        default,
-        skip_serializing_if = "is_zero_bytes",
-        with = "cb58_tx_id"
-    )]
+    #[serde(default, skip_serializing_if = "is_zero_bytes", with = "cb58_tx_id")]
     pub committed_tx_id: [u8; 32],
     /// Canonical state root immediately before the commit transaction ran.
-    #[serde(
-        default,
-        skip_serializing_if = "is_zero_bytes",
-        with = "hex_root"
-    )]
+    #[serde(default, skip_serializing_if = "is_zero_bytes", with = "hex_root")]
     pub committed_before_root: [u8; 32],
 }
 
@@ -432,14 +424,19 @@ impl ResearchPqcNotesState {
             if matches!(request.statement.operation, Operation::Reserve { .. }) {
                 for head in &request.statement.reservation_heads {
                     if !pending_new_reservations.insert(head.reservation_id) {
-                        return Err("PQC reservation identifier already exists or is pending".into());
+                        return Err(
+                            "PQC reservation identifier already exists or is pending".into()
+                        );
                     }
                 }
             }
             if let BasisRequest::Reservations { reservation_ids } = &request.basis {
                 for id in reservation_ids {
                     if !locked_reservations.insert(*id) {
-                        return Err("PQC reservation is already locked by another pending transition".into());
+                        return Err(
+                            "PQC reservation is already locked by another pending transition"
+                                .into(),
+                        );
                     }
                 }
             }

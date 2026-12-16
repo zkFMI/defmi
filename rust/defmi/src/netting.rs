@@ -25,12 +25,6 @@ use curve25519_dalek::ristretto::{CompressedRistretto, RistrettoPoint};
 use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::Identity;
 use merlin::Transcript;
-use zkfmi_zk::pedersen::Pedersen;
-use zkfmi_zk::sigma::{
-    product_terms, prove_product, prove_same_value, same_value_terms, Batch, CrossGeneratorProof,
-    ProductProof,
-};
-use zkpi::{Instruction, Venue};
 use rand_core::{CryptoRng, RngCore};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -39,6 +33,12 @@ use zkfmi_crypto::{
     key::KeyPurpose,
     traits::{Signer, Verifier},
 };
+use zkfmi_zk::pedersen::Pedersen;
+use zkfmi_zk::sigma::{
+    product_terms, prove_product, prove_same_value, same_value_terms, Batch, CrossGeneratorProof,
+    ProductProof,
+};
+use zkpi::{Instruction, Venue};
 
 use crate::assets::BlindedTag;
 use crate::credit::{CreditCtx, CreditLine};

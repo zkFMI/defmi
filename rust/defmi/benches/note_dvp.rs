@@ -16,11 +16,11 @@ use curve25519_dalek::scalar::Scalar;
 use defmi::assets::AssetRegistry;
 use defmi::note_settlement::*;
 use defmi::notes::{ring_for, NoteLedger, Wallet};
+use rand::rngs::OsRng;
+use zkfmi_crypto::hybrid::signature::HybridSigner;
 use zkfmi_measure::{hosts, time_ms};
 use zkfmi_zk::pedersen::Pedersen;
 use zkpi::{deal_quorum, frost, Bounds, Instruction, Issuer, Venue};
-use rand::rngs::OsRng;
-use zkfmi_crypto::hybrid::signature::HybridSigner;
 
 const BITS: usize = 32;
 const QTY: u64 = 100;
@@ -208,9 +208,7 @@ fn weight(p: &NoteDvpPackage) -> usize {
     let leg = |l: &NoteLeg| {
         // the ring is indices rather than points on the wire, so four bytes each
         4 * l.ring.len()
-            + defmi::notes::encode_spend_proof(&l.spend)
-                .unwrap()
-                .len()
+            + defmi::notes::encode_spend_proof(&l.spend).unwrap().len()
             + 32 * 5 * l.notes.len()
     };
     zkpi::wire::encode(&p.instruction).len() + leg(&p.securities) + leg(&p.cash) + 32 * 6

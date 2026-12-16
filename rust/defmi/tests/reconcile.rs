@@ -2,10 +2,10 @@
 
 use curve25519_dalek::scalar::Scalar;
 use defmi::reconcile::*;
-use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 use rand::rngs::OsRng;
 use rand::Rng;
 use zkfmi_crypto::{hybrid::signature::HybridSigner, key::KeyPurpose, traits::Signer};
+use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 
 fn key() -> Pedersen {
     Pedersen::new(b"qomm:defmi:v1").with_value_generator(asset_tag(7))

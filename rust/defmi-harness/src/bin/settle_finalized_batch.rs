@@ -56,9 +56,7 @@ use zkpi_committee::pretrade_authority::{
     read_ack_private, read_authority_private, AcceptanceOpening, PretradeReservationBinding,
     ReservationParty,
 };
-use zkpi_committee::proof_codec::{
-    encode_dvp_proofs, encode_quote_verification, encode_threshold_range,
-};
+use zkpi_committee::proof_codec::{encode_dvp_proofs, encode_threshold_range};
 use zkpi_committee::settlement_handoff::{
     read_private as read_handoff, SettlementHandoff, SettlementHandoffBundle,
 };
@@ -563,7 +561,9 @@ fn prepare_note_record(
         order,
         evidence: ProductSettlementEvidence {
             typed_instruction: typed_wire::encode(&typed),
-            quote_verification: zkpi_committee::quote_authorization::encode_quote_authorization(&record.quote_verification)?,
+            quote_verification: zkpi_committee::quote_authorization::encode_quote_authorization(
+                &record.quote_verification,
+            )?,
             price_limit_proof: encode_threshold_range(&record.price_limit_proof)?,
             dvp_proofs: encode_dvp_proofs(&record.dvp_proofs)?,
             mpc_execution_attestations: encode_execution_attestations(execution_attestations)?,

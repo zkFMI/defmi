@@ -21,10 +21,10 @@
 use curve25519_dalek::scalar::Scalar;
 use defmi::ledger::{Ledger, Transfer};
 use defmi::pvp::{Leg, Swap};
-use zkfmi_measure::{hosts, time_ms, time_us, Summary};
-use zkfmi_zk::pedersen::Pedersen;
 use rand::rngs::OsRng;
 use std::time::Instant;
+use zkfmi_measure::{hosts, time_ms, time_us, Summary};
+use zkfmi_zk::pedersen::Pedersen;
 
 const BITS: usize = 32;
 const AMOUNT: u64 = 1_000;

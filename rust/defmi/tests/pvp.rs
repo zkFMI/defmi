@@ -3,9 +3,9 @@
 use curve25519_dalek::scalar::Scalar;
 use defmi::ledger::{Ledger, Transfer, TransferSecrets};
 use defmi::pvp::Swap;
+use rand::rngs::OsRng;
 use zkfmi_zk::adaptor;
 use zkfmi_zk::pedersen::Pedersen;
-use rand::rngs::OsRng;
 
 const BITS: usize = 32;
 const YEN: u64 = 1_000_000;

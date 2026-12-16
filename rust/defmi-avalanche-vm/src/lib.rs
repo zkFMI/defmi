@@ -18,6 +18,7 @@ mod state_store;
 pub mod state_sync;
 pub mod transaction;
 pub mod vm;
+pub mod workflow;
 
 pub const VERSION: &str = "qomm-avalanche-vm/0.1.0";
 

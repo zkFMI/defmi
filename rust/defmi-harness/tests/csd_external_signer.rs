@@ -45,7 +45,10 @@ fn external_csd_authority_restores_both_keys_and_rejects_revoked_pq_key() {
     fs::write(&pin, pin_bytes).unwrap();
     fs::set_permissions(&pin, fs::Permissions::from_mode(0o600)).unwrap();
     let store = directory.0.join("authority.keys");
-    let executable = PathBuf::from(env!("CARGO_BIN_EXE_zkpi-hsm-signer"));
+    let built_executable = PathBuf::from(env!("CARGO_BIN_EXE_zkpi-hsm-signer"));
+    let executable = directory.0.join("zkpi-hsm-signer");
+    fs::copy(&built_executable, &executable).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
     let initialized = Command::new(&executable)
         .args(["--initialize", "--purpose", "csd-issuance"])
         .arg("--store")

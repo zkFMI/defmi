@@ -12,8 +12,6 @@ use crate::note_chain::{ClaimAuthorizationCommitment, NoteClaim, NoteOutput};
 use crate::notes::{Address, NoteLedger};
 use curve25519_dalek::ristretto::CompressedRistretto;
 use curve25519_dalek::scalar::Scalar;
-use zkfmi_zk::pedersen::Pedersen;
-use zkpi::frost;
 use rand_core::{CryptoRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,6 +21,8 @@ use zkfmi_crypto::{
     suite::{Suite, SuiteId, ML_DSA_65_PK_BYTES, ML_DSA_65_SIG_BYTES},
     traits::{Signer as _, Verifier as _},
 };
+use zkfmi_zk::pedersen::Pedersen;
+use zkpi::frost;
 
 const DOMAIN: &[u8] = b"DEFMI:NOTE-CLAIM-REDEMPTION:v2";
 const PARTICIPANT_DOMAIN: &[u8] = b"DEFMI:NOTE-CLAIM-AUTH-PARTICIPANT:v1";
@@ -257,8 +257,22 @@ pub fn redeem_claim<R: RngCore + CryptoRng>(
     valid_at: u64,
     rng: &mut R,
 ) -> Result<NoteClaimRedemption, String> {
-    redeem_claim_inner(claim, key, amount_bits, recipient_secret, recipient_key, destination,
-        quorum, domain, before_root, operation_id, authorization, valid_at, None, rng)
+    redeem_claim_inner(
+        claim,
+        key,
+        amount_bits,
+        recipient_secret,
+        recipient_key,
+        destination,
+        quorum,
+        domain,
+        before_root,
+        operation_id,
+        authorization,
+        valid_at,
+        None,
+        rng,
+    )
 }
 
 /// Recover the actual asset from its recipient-only ciphertext, validate its
@@ -282,9 +296,17 @@ pub fn redeem_confidential_claim<R: RngCore + CryptoRng>(
     rng: &mut R,
 ) -> Result<NoteClaimRedemption, String> {
     identity.validate()?;
-    if claim.asset_id != identity.commitment { return Err("claim has another confidential asset identity".into()); }
-    let payload = asset_opening.open(recipient_key, zkfmi_crypto::sealed::SealingPurpose::NoteOpening,
-        &crate::confidential_notes::asset_opening_context(&claim.claim_id), 64).map_err(err)?;
+    if claim.asset_id != identity.commitment {
+        return Err("claim has another confidential asset identity".into());
+    }
+    let payload = asset_opening
+        .open(
+            recipient_key,
+            zkfmi_crypto::sealed::SealingPurpose::NoteOpening,
+            &crate::confidential_notes::asset_opening_context(&claim.claim_id),
+            64,
+        )
+        .map_err(err)?;
     let asset_id: [u8; 32] = payload[..32].try_into().map_err(err)?;
     let gamma = crate::confidential_assets::scalar(&payload[32..].try_into().map_err(err)?)?;
     let key = crate::confidential_notes::key();
@@ -292,17 +314,41 @@ pub fn redeem_confidential_claim<R: RngCore + CryptoRng>(
     if (generator + key.h * gamma).compress().to_bytes() != identity.tag {
         return Err("decrypted claim asset differs from its canonical tag".into());
     }
-    redeem_claim_inner(claim, &key.with_value_generator(generator), amount_bits, recipient_secret,
-        recipient_key, destination, quorum, domain, before_root, operation_id, authorization, valid_at,
-        Some((&asset_id, &gamma)), rng)
+    redeem_claim_inner(
+        claim,
+        &key.with_value_generator(generator),
+        amount_bits,
+        recipient_secret,
+        recipient_key,
+        destination,
+        quorum,
+        domain,
+        before_root,
+        operation_id,
+        authorization,
+        valid_at,
+        Some((&asset_id, &gamma)),
+        rng,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn redeem_claim_inner<R: RngCore + CryptoRng>(claim: &NoteClaim, key: &Pedersen, amount_bits: usize,
-    recipient_secret: &Scalar, recipient_key: &zkfmi_crypto::hybrid::kem::HybridKemKey,
-    destination: &Address, quorum: &[usize], domain: &str, before_root: [u8; 32], operation_id: [u8; 32],
-    authorization: &NoteClaimAuthorization, valid_at: u64, asset: Option<(&[u8; 32], &Scalar)>,
-    rng: &mut R) -> Result<NoteClaimRedemption, String> {
+fn redeem_claim_inner<R: RngCore + CryptoRng>(
+    claim: &NoteClaim,
+    key: &Pedersen,
+    amount_bits: usize,
+    recipient_secret: &Scalar,
+    recipient_key: &zkfmi_crypto::hybrid::kem::HybridKemKey,
+    destination: &Address,
+    quorum: &[usize],
+    domain: &str,
+    before_root: [u8; 32],
+    operation_id: [u8; 32],
+    authorization: &NoteClaimAuthorization,
+    valid_at: u64,
+    asset: Option<(&[u8; 32], &Scalar)>,
+    rng: &mut R,
+) -> Result<NoteClaimRedemption, String> {
     claim.validate()?;
     let signer = frost::SigningKey::deserialize(&recipient_secret.to_bytes()).map_err(err)?;
     let public = frost::VerifyingKey::from(&signer)
@@ -323,8 +369,18 @@ fn redeem_claim_inner<R: RngCore + CryptoRng>(claim: &NoteClaim, key: &Pedersen,
     }
     let ledger = NoteLedger::new(key.clone(), amount_bits);
     let note = if let Some((id, gamma)) = asset {
-        ledger.build_confidential_note(destination, amount, commitment, &blind, id, gamma, &mut *rng)?
-    } else { ledger.build_note(destination, amount, commitment, &blind, &mut *rng)? };
+        ledger.build_confidential_note(
+            destination,
+            amount,
+            commitment,
+            &blind,
+            id,
+            gamma,
+            &mut *rng,
+        )?
+    } else {
+        ledger.build_note(destination, amount, commitment, &blind, &mut *rng)?
+    };
     let mut redemption = NoteClaimRedemption {
         version: VERSION,
         domain: domain.into(),

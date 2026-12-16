@@ -443,7 +443,10 @@ pub enum NoteProofVersion {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct State {
-    #[serde(default, skip_serializing_if = "zkpi_committee::optimistic::OptimisticState::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "zkpi_committee::optimistic::OptimisticState::is_empty"
+    )]
     pub optimistic: zkpi_committee::optimistic::OptimisticState,
     pub note_proof_version: NoteProofVersion,
     #[serde(default, skip_serializing_if = "ConfidentialState::is_empty")]
@@ -545,8 +548,11 @@ pub struct ConfidentialState {
 
 impl ConfidentialState {
     pub fn is_empty(&self) -> bool {
-        self.identities.is_empty() && self.notes.is_empty() && self.reservation_values.is_empty()
-            && self.refunds.is_empty() && self.claim_assets.is_empty()
+        self.identities.is_empty()
+            && self.notes.is_empty()
+            && self.reservation_values.is_empty()
+            && self.refunds.is_empty()
+            && self.claim_assets.is_empty()
     }
 }
 
@@ -576,7 +582,8 @@ impl State {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        self.optimistic.validate(&zkpi_committee::optimistic::ApplicationAuthentication)?;
+        self.optimistic
+            .validate(&zkpi_committee::optimistic::ApplicationAuthentication)?;
         if let Some(policy) = &self.deployment_crypto_policy {
             policy.validate().map_err(|error| error.to_string())?;
             if policy.mode == zkfmi_crypto::mode::PqcMode::On && !self.confidential.is_empty() {
@@ -584,42 +591,84 @@ impl State {
             }
         }
         for (id, identity) in &self.confidential.identities {
-            if *id != id_key(&identity.commitment) || self.assets.contains_key(id)
-                || identity.registry.assets.iter().any(|asset| !self.assets.contains_key(&id_key(asset))) {
-                return Err("confidential identity has a wrong key, collision or unknown cohort".into());
+            if *id != id_key(&identity.commitment)
+                || self.assets.contains_key(id)
+                || identity
+                    .registry
+                    .assets
+                    .iter()
+                    .any(|asset| !self.assets.contains_key(&id_key(asset)))
+            {
+                return Err(
+                    "confidential identity has a wrong key, collision or unknown cohort".into(),
+                );
             }
             identity.validate()?;
         }
         for id in &self.confidential.notes {
-            let note = self.notes.get(id).ok_or("confidential note index names an absent note")?;
-            if !self.confidential.identities.contains_key(&id_key(&note.asset_id)) {
+            let note = self
+                .notes
+                .get(id)
+                .ok_or("confidential note index names an absent note")?;
+            if !self
+                .confidential
+                .identities
+                .contains_key(&id_key(&note.asset_id))
+            {
                 return Err("confidential note has no registered asset commitment".into());
             }
         }
         for (hold, value) in &self.confidential.reservation_values {
-            let record = self.application_reservations.get(hold).ok_or("confidential reserve is absent")?;
+            let record = self
+                .application_reservations
+                .get(hold)
+                .ok_or("confidential reserve is absent")?;
             let note_key = id_key(&record.escrow_note_id);
             if !self.confidential.notes.contains(&note_key)
-                || self.notes.get(&note_key).is_none_or(|n| &n.value_commitment != value) {
+                || self
+                    .notes
+                    .get(&note_key)
+                    .is_none_or(|n| &n.value_commitment != value)
+            {
                 return Err("confidential reserve lost its canonical tagged escrow".into());
             }
         }
         for (hold, refund) in &self.confidential.refunds {
-            let record = self.application_reservations.get(hold).ok_or("confidential refund reserve is absent")?;
-            let identity = self.confidential.identities.get(&id_key(&record.binding.asset_id))
+            let record = self
+                .application_reservations
+                .get(hold)
+                .ok_or("confidential refund reserve is absent")?;
+            let identity = self
+                .confidential
+                .identities
+                .get(&id_key(&record.binding.asset_id))
                 .ok_or("confidential refund asset identity is absent")?;
-            if record.status != "active" || record.sequence == 0 || record.remaining_opening.is_none()
-                || !self.confidential.reservation_values.contains_key(hold) || refund.context == ZERO {
+            if record.status != "active"
+                || record.sequence == 0
+                || record.remaining_opening.is_none()
+                || !self.confidential.reservation_values.contains_key(hold)
+                || refund.context == ZERO
+            {
                 return Err("confidential retained refund has an invalid head".into());
             }
-            refund.conversion.verify(&record.remaining(), &identity.tag, &refund.context)?;
+            refund
+                .conversion
+                .verify(&record.remaining(), &identity.tag, &refund.context)?;
         }
         for (id, envelope) in &self.confidential.claim_assets {
-            let claim = self.note_claims.get(id).ok_or("confidential asset envelope has no claim")?;
-            if !self.confidential.identities.contains_key(&id_key(&claim.asset_id)) {
+            let claim = self
+                .note_claims
+                .get(id)
+                .ok_or("confidential asset envelope has no claim")?;
+            if !self
+                .confidential
+                .identities
+                .contains_key(&id_key(&claim.asset_id))
+            {
                 return Err("confidential claim has no asset identity".into());
             }
-            envelope.validate(zkfmi_crypto::sealed::SealingPurpose::NoteOpening, 64)
+            envelope
+                .validate(zkfmi_crypto::sealed::SealingPurpose::NoteOpening, 64)
                 .map_err(|e| e.to_string())?;
         }
         #[cfg(feature = "research-cocode")]
@@ -759,8 +808,11 @@ impl State {
                 .try_into()
                 .expect("32-byte note identifier");
             record.output(note_id).validate()?;
-            if !self.confidential.notes.contains(&id_key(&note_id)) && !self
-                .assets.get(&id_key(&record.asset_id)).is_some_and(|asset| asset.active)
+            if !self.confidential.notes.contains(&id_key(&note_id))
+                && !self
+                    .assets
+                    .get(&id_key(&record.asset_id))
+                    .is_some_and(|asset| asset.active)
             {
                 return Err("state note belongs to an inactive or unknown asset".into());
             }
@@ -774,7 +826,9 @@ impl State {
         for (key, record) in &self.application_reservations {
             record.binding.validate()?;
             if self.confidential.reservation_values.contains_key(key)
-                && ((record.sequence > 0 && record.status == "active") != self.confidential.refunds.contains_key(key)) {
+                && ((record.sequence > 0 && record.status == "active")
+                    != self.confidential.refunds.contains_key(key))
+            {
                 return Err("confidential reservation lost its retained refund".into());
             }
             let binding = &record.binding;
@@ -804,9 +858,17 @@ impl State {
                 || hold.status != record.status
                 || hold.settlement_digest != record.settlement_digest
                 || note.asset_id != binding.asset_id
-                || note.value_commitment != self.confidential.reservation_values.get(key)
-                    .copied().unwrap_or(binding.amount_commitment)
-                || (self.confidential.notes.contains(&id_key(&record.escrow_note_id))
+                || note.value_commitment
+                    != self
+                        .confidential
+                        .reservation_values
+                        .get(key)
+                        .copied()
+                        .unwrap_or(binding.amount_commitment)
+                || (self
+                    .confidential
+                    .notes
+                    .contains(&id_key(&record.escrow_note_id))
                     != self.confidential.reservation_values.contains_key(key))
                 || note.lock_id != binding.hold_id
                 || facility.beneficiary_commitment != binding.entity_commitment
@@ -932,8 +994,12 @@ impl State {
         }
         let mut claim_key_fingerprints = BTreeSet::new();
         for (claim_id, record) in &self.note_claims {
-            if self.confidential.identities.contains_key(&id_key(&record.asset_id))
-                != self.confidential.claim_assets.contains_key(claim_id) {
+            if self
+                .confidential
+                .identities
+                .contains_key(&id_key(&record.asset_id))
+                != self.confidential.claim_assets.contains_key(claim_id)
+            {
                 return Err("confidential claim lost its encrypted asset opening".into());
             }
             let claim_id: [u8; 32] = hex::decode(claim_id)
@@ -1213,7 +1279,8 @@ impl State {
         }
         if !self.confidential.is_empty() {
             hash.update(b"confidential-assets:v1");
-            let encoded = serde_json::to_vec(&self.confidential).expect("validated confidential state serializes");
+            let encoded = serde_json::to_vec(&self.confidential)
+                .expect("validated confidential state serializes");
             hash.update((encoded.len() as u64).to_be_bytes());
             hash.update(encoded);
         }

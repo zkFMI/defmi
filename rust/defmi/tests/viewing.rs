@@ -8,9 +8,9 @@ use curve25519_dalek::scalar::Scalar;
 use defmi::notes::NoteLedger;
 use defmi::reconcile::{check, prove, Attestation};
 use defmi::viewing::*;
-use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 use rand::rngs::OsRng;
 use rand::Rng;
+use zkfmi_zk::pedersen::{asset_tag, Pedersen};
 
 const NOW: u64 = 1_780_000_000;
 /// Bulletproofs wants a power of two, and 40 is not one --- a ledger built at
@@ -454,7 +454,10 @@ fn a_disclosure_with_one_half_or_one_honest_half_is_refused() {
     fill(&mut ledger, &owner, &["s"], 2);
     let identity = owner.public_identity();
     let mut disclosure = owner.disclose_spends(&ledger, "s", "an auditor", &asset_key(), NOW);
-    let honest = disclosure.signature.clone().expect("a disclosure is signed");
+    let honest = disclosure
+        .signature
+        .clone()
+        .expect("a disclosure is signed");
     let forged = other.sign_disclosure(&disclosure);
     for signature in [
         HybridSignature {

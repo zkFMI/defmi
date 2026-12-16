@@ -19,12 +19,12 @@ use defmi::assets::AssetRegistry;
 use defmi::chain::ChainState;
 use defmi::ledger::Ledger;
 use defmi::settlement::*;
-use zkfmi_zk::pedersen::Pedersen;
-use zkpi::handles::Identity;
-use zkpi::{deal_quorum, frost, Bounds, Issuer, Venue};
 use rand_core::OsRng;
 use std::collections::BTreeMap;
 use std::time::Instant;
+use zkfmi_zk::pedersen::Pedersen;
+use zkpi::handles::Identity;
+use zkpi::{deal_quorum, frost, Bounds, Issuer, Venue};
 
 /// The two firms, named as the design says: one seed each, a handle for this
 /// venue, and account names derived from that handle.

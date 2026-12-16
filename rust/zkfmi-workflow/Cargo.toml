@@ -1,0 +1,25 @@
+[package]
+name = "zkfmi-workflow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Operator CLI for workflows on the standard DeFMI VM"
+
+[dependencies]
+zkpi-defmi-sdk.workspace = true
+defmi.workspace = true
+zkfmi-crypto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+zeroize = "1.8"
+
+[[bin]]
+name = "zkfmi-workflow"
+path = "src/main.rs"
+
+[dev-dependencies]
+defmi-avalanche-vm.workspace = true
+tempfile = "3"
+rand_core.workspace = true

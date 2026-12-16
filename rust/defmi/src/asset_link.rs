@@ -3,9 +3,9 @@
 
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
-use zkfmi_zk::pedersen::Pedersen;
 use rand_core::{CryptoRng, RngCore};
 use sha2::{Digest, Sha256, Sha512};
+use zkfmi_zk::pedersen::Pedersen;
 
 #[derive(Clone, Debug)]
 pub struct AssetLinkProof {

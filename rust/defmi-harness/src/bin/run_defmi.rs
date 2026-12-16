@@ -3,7 +3,6 @@
 
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
-use merlin::Transcript;
 use defmi::assets::{AssetRegistry, BlindedTag};
 use defmi::credit::{CreditCtx, Tranche, Waterfall};
 use defmi::ledger::Ledger;
@@ -16,11 +15,7 @@ use defmi::settlement::{
     account_of, build_package, Defmi, Holdings, InstructionOpenings, CASH_RAIL, SECURITIES_RAIL,
 };
 use defmi_harness::{unique_temp_dir, write_pretty_json, HarnessResult};
-use zkfmi_measure::Summary;
-use zkfmi_zk::bitrange::{prove_bounded, verify_bounded, BoundedProof};
-use zkfmi_zk::pedersen::Pedersen;
-use zkfmi_zk::sigma::{prove_product, verify_product, ProductProof};
-use zkpi::{deal_quorum, frost, Bounds, Instruction, Issuer, Openings, Venue};
+use merlin::Transcript;
 use rand::rngs::OsRng;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -29,6 +24,11 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+use zkfmi_measure::Summary;
+use zkfmi_zk::bitrange::{prove_bounded, verify_bounded, BoundedProof};
+use zkfmi_zk::pedersen::Pedersen;
+use zkfmi_zk::sigma::{prove_product, verify_product, ProductProof};
+use zkpi::{deal_quorum, frost, Bounds, Instruction, Issuer, Openings, Venue};
 
 const QTY: u64 = 100;
 const PRICE: u64 = 99_990;

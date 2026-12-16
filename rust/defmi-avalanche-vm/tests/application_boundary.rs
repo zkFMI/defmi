@@ -2,17 +2,16 @@
 
 use std::collections::BTreeMap;
 
+use defmi::facility::QuorumAuthorizer;
 use defmi_avalanche_vm::{
     application::{ApplicationRuntime, NoApplications},
     state::State,
     transaction::TransactionEnvelope,
 };
-use defmi::facility::QuorumAuthorizer;
 use serde_json::{json, Map, Value};
 
 fn authorizer() -> QuorumAuthorizer {
-    let key =
-        defmi::governance::GovernanceSigner::generate("node-0", 0, i64::MAX as u64).unwrap();
+    let key = defmi::governance::GovernanceSigner::generate("node-0", 0, i64::MAX as u64).unwrap();
     QuorumAuthorizer::new(
         BTreeMap::from([("node-0".into(), key.verifying_key())]),
         1,

@@ -15,12 +15,6 @@
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
 use merlin::Transcript;
-use zkfmi_zk::pedersen::Pedersen;
-use zkfmi_zk::sigma::{
-    prove_product, prove_same_value, verify_product, verify_same_value, CrossGeneratorProof,
-    ProductProof,
-};
-use zkpi::{Instruction, Venue};
 use rand_core::{CryptoRng, RngCore};
 use sha2::{Digest, Sha256};
 use zkfmi_crypto::{
@@ -28,6 +22,12 @@ use zkfmi_crypto::{
     key::KeyPurpose,
     traits::{Signer, Verifier},
 };
+use zkfmi_zk::pedersen::Pedersen;
+use zkfmi_zk::sigma::{
+    prove_product, prove_same_value, verify_product, verify_same_value, CrossGeneratorProof,
+    ProductProof,
+};
+use zkpi::{Instruction, Venue};
 
 use crate::notes::{Address, Note, NoteLedger, Opening, SpendProof};
 

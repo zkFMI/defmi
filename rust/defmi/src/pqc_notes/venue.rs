@@ -63,9 +63,9 @@ use super::{
 mod circuit;
 mod relation;
 mod salt;
-pub mod transport;
 #[cfg(test)]
 mod tests;
+pub mod transport;
 
 /// The nodes of a venue and how many of them may collude without learning anything. A
 /// proof they make together is verified as one of `ACCESS.provers()` provers.
