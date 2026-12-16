@@ -32,7 +32,11 @@ impl Party {
 
     pub fn note(&self, asset: [u8; 32], value: u64) -> NoteOpening {
         let owner = self.key.commitment(&policy()).unwrap();
-        NoteOpening::generate(asset, value, owner, &mut OsRng).unwrap()
+        let mut opening = NoteOpening::generate(asset, value, owner, &mut OsRng).unwrap();
+        opening
+            .bind_delivery_key(&policy(), &self.delivery.public_key())
+            .unwrap();
+        opening
     }
 }
 
@@ -126,7 +130,9 @@ pub(in crate::pqc_notes) fn input<'a>(
 pub(in crate::pqc_notes) fn altered(opening: &NoteOpening, offset: usize) -> NoteOpening {
     let mut bytes = Zeroizing::new(*opening.bytes);
     bytes[offset] ^= 1;
-    NoteOpening::from_private_bytes(bytes).unwrap()
+    let mut changed = NoteOpening::from_private_bytes(bytes).unwrap();
+    changed.delivery_key_digest = opening.delivery_key_digest;
+    changed
 }
 
 /// A false statement. The prover refuses to prove it, and what its algorithm computes when
@@ -713,8 +719,56 @@ pub(in crate::pqc_notes) fn hashed(domain: &[u8], body: usize, public: usize) ->
 fn blocks(inputs: usize, outputs: usize) -> usize {
     let public_asset = if inputs == 0 { OPENING_ASSET.len() } else { 0 };
     let opening = hashed(OPENING_DOMAIN, NOTE_OPENING_BYTES, public_asset);
+    let delivery = hashed(DELIVERY_SECRET_DOMAIN, 224, 0) + 4 + hashed(DELIVERY_TAG_DOMAIN, 288, 0);
     inputs * (hashed(SPENDING_KEY_DOMAIN, 64, 0) + opening + hashed(NULLIFIER_DOMAIN, 192, 0))
-        + outputs * opening
+        + outputs * (opening + delivery)
+}
+
+#[test]
+fn verifiable_opening_and_delivery_tag_tampering_are_rejected_by_voleith() {
+    let carol = Party::new();
+    let other = Party::new();
+    let output = carol.note(GOLD, 50);
+    let terms = IssuanceTerms {
+        asset_id: GOLD,
+        amount: 50,
+    };
+    let statement = issuance(&terms, &[&output], &carol);
+    let proof = prove(&statement, Basis::Issue(&terms), &[], &[&output]).unwrap();
+    verify(&statement, Basis::Issue(&terms), &proof).unwrap();
+
+    // 1. Flip 1 bit in verifiable_opening.masked_opening -> proof must fail
+    let mut bad_masked = statement.clone();
+    bad_masked.outputs[0]
+        .verifiable_opening
+        .as_mut()
+        .unwrap()
+        .masked_opening[0] ^= 1;
+    let fake_proof = prove_unchecked(&bad_masked, Basis::Issue(&terms), &[], &[&output]).unwrap();
+    assert!(verify(&bad_masked, Basis::Issue(&terms), &fake_proof).is_err());
+
+    // 2. Flip 1 bit in verifiable_opening.delivery_tag -> proof must fail
+    let mut bad_tag = statement.clone();
+    let mut tag = *bad_tag.outputs[0]
+        .verifiable_opening
+        .as_ref()
+        .unwrap()
+        .delivery_tag
+        .as_bytes();
+    tag[0] ^= 1;
+    bad_tag.outputs[0]
+        .verifiable_opening
+        .as_mut()
+        .unwrap()
+        .delivery_tag = Digest512::from_bytes(tag);
+    let fake_proof = prove_unchecked(&bad_tag, Basis::Issue(&terms), &[], &[&output]).unwrap();
+    assert!(verify(&bad_tag, Basis::Issue(&terms), &fake_proof).is_err());
+
+    // 3. Mismatched delivery_key witness (sealed to other, witnessed for carol) -> fails
+    let wrong_sealed = issuance(&terms, &[&output], &other);
+    assert!(prove(&wrong_sealed, Basis::Issue(&terms), &[], &[&output]).is_err());
+    let fake_proof = prove_unchecked(&wrong_sealed, Basis::Issue(&terms), &[], &[&output]).unwrap();
+    assert!(verify(&wrong_sealed, Basis::Issue(&terms), &fake_proof).is_err());
 }
 
 #[test]
@@ -729,13 +783,14 @@ fn circuits_are_as_large_as_their_hashes() {
     };
     let statement = issuance(&terms, &[&outputs[0]], &carol);
     let issue = shape(&statement, Basis::Issue(&terms)).unwrap();
-    assert_eq!(issue.secrets, 8 * (8 + 64 + 64 + 64));
+    // 8 (value) + 64 (salt) + 64 (nullifier_secret) + 64 (owner) + 64 (delivery_key_digest)
+    assert_eq!(issue.secrets, 8 * (8 + 64 + 64 + 64 + 64));
     println!(
         "issue 0->1: {issue:?}, blocks {}, bytes {}",
         blocks(0, 1),
         proof_len(&statement, Basis::Issue(&terms)).unwrap()
     );
-    assert!(issue.ands <= blocks(0, 1) * BLOCK + 64);
+    assert!(issue.ands <= blocks(0, 1) * BLOCK + 4096);
     assert!(issue.ands >= blocks(0, 1) * BLOCK * 9 / 10);
 
     for (spent, created, window_notes) in [(1, 1, 1), (1, 2, 1), (2, 2, 2), (2, 2, 300)] {
@@ -762,7 +817,7 @@ fn circuits_are_as_large_as_their_hashes() {
         let position_bits = window_notes.next_power_of_two().trailing_zeros() as usize;
         assert_eq!(
             size.secrets,
-            256 + spent * (8 * (8 + 64 + 64 + 64) + position_bits) + created * 8 * 200
+            256 + spent * (8 * (8 + 64 + 64 + 64) + position_bits) + created * 8 * 264
         );
         let hashing = blocks(spent, created) * BLOCK;
         let selecting = spent * ((1 << position_bits) - 2 * usize::from(position_bits > 0));
@@ -772,7 +827,7 @@ fn circuits_are_as_large_as_their_hashes() {
             blocks(spent, created),
             proof_len(&statement, Basis::Transfer(&listed)).unwrap()
         );
-        assert!(size.ands <= hashing + selecting + 2 * 70 * (spent + created));
+        assert!(size.ands <= hashing + selecting + 4096 * (spent + created));
         assert!(size.ands >= hashing * 9 / 10 + selecting);
     }
 }

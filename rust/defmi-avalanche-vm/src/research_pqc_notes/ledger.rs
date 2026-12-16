@@ -18,6 +18,11 @@ use super::{
 
 const STATE_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:STATE:v1";
 const NOTE_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:NOTE:v1";
+const EPOCH_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:EPOCH:v1";
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
 
 mod cb58_tx_id {
     use crate::id::Id;
@@ -219,7 +224,19 @@ pub struct ResearchPqcNotesState {
     /// Transactions this ledger has accepted.
     #[serde(default)]
     pub(super) sequence: u64,
-    /// Every note ever created, in order. A note's index is its position.
+    /// Active epoch number (monotonically incremented by `rollover_epoch`).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(super) epoch: u64,
+    /// Total number of notes archived across all finalized prior epochs (global offset of `notes[0]`).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(super) archived_note_count: u64,
+    /// Compact 64-byte commitments of recent archived epochs retained for cross-epoch spend proofs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) archived_commitments: Vec<Digest512>,
+    /// Finalized cryptographic root digests of all rolled-over historical epochs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) archived_epoch_roots: Vec<[u8; 32]>,
+    /// Full notes of the current active epoch (encrypted openings + commitments).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) notes: Vec<LedgerNote>,
     /// Nullifiers of every note ever spent.
@@ -242,15 +259,57 @@ impl ResearchPqcNotesState {
         self == &Self::default()
     }
 
-    pub fn note_count(&self) -> u64 {
-        self.notes.len() as u64
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
-    /// Notes at `start .. start + count`, or `None` if the list does not hold them all.
+    pub fn archived_note_count(&self) -> u64 {
+        self.archived_note_count
+    }
+
+    pub fn active_note_count(&self) -> usize {
+        self.notes.len()
+    }
+
+    /// Global total number of notes created across archived epochs + active epoch.
+    pub fn note_count(&self) -> u64 {
+        self.archived_note_count + self.notes.len() as u64
+    }
+
+    /// Active-epoch full notes at global indices `start .. start + count`, or `None` if any
+    /// requested index has been archived or does not exist.
     pub fn notes(&self, start: u64, count: usize) -> Option<Vec<&PqcNote>> {
-        let start = usize::try_from(start).ok()?;
-        let listed = self.notes.get(start..start.checked_add(count)?)?;
+        let local_start = usize::try_from(start.checked_sub(self.archived_note_count)?).ok()?;
+        let listed = self
+            .notes
+            .get(local_start..local_start.checked_add(count)?)?;
         Some(listed.iter().map(|listed| &listed.note).collect())
+    }
+
+    /// Note commitments at global indices `start .. start + count`, seamlessly spanning
+    /// retained archived commitments and active-epoch notes for cross-epoch spend windows.
+    pub fn commitments(&self, start: u64, count: usize) -> Option<Vec<Digest512>> {
+        let end = start.checked_add(count as u64)?;
+        if end > self.note_count() {
+            return None;
+        }
+        let retained_start = self
+            .archived_note_count
+            .checked_sub(self.archived_commitments.len() as u64)?;
+        if start < retained_start {
+            return None;
+        }
+        let mut out = Vec::with_capacity(count);
+        for pos in start..end {
+            if pos < self.archived_note_count {
+                let idx = (pos - retained_start) as usize;
+                out.push(self.archived_commitments[idx]);
+            } else {
+                let idx = (pos - self.archived_note_count) as usize;
+                out.push(self.notes[idx].note.commitment);
+            }
+        }
+        Some(out)
     }
 
     pub fn is_spent(&self, nullifier: &Digest512) -> bool {
@@ -289,13 +348,13 @@ impl ResearchPqcNotesState {
                 window_notes,
             } => {
                 let count = *window_notes as usize;
-                let notes = self
-                    .notes(*window_start, count)
+                let commitments = self
+                    .commitments(*window_start, count)
                     .filter(|_| (1..=MAX_WINDOW_NOTES).contains(&count))
                     .ok_or("PQC membership window is not a run of the ledger's notes")?;
                 Ok(OwnedBasis::Transfer(Window {
                     start: *window_start,
-                    commitments: notes.iter().map(|note| note.commitment).collect(),
+                    commitments,
                 }))
             }
             BasisRequest::Reservations { reservation_ids } => {
@@ -335,7 +394,21 @@ impl ResearchPqcNotesState {
             .ok_or("PQC notes exist only on a PQC-on deployment")?;
         let unbound = Digest512::from_bytes([0; 64]);
 
+        if self.archived_commitments.len() > MAX_WINDOW_NOTES
+            || self.archived_commitments.len() as u64 > self.archived_note_count
+            || self.archived_epoch_roots.len() as u64 != self.epoch
+        {
+            return Err("PQC archived epoch metadata is inconsistent".into());
+        }
         let mut commitments = BTreeSet::new();
+        for &c in &self.archived_commitments {
+            if c == unbound {
+                return Err("PQC archived commitment is unbound".into());
+            }
+            if !commitments.insert(c) {
+                return Err("PQC note ledger repeats a commitment".into());
+            }
+        }
         for LedgerNote { note, .. } in &self.notes {
             note.validate_syntax()?;
             if !commitments.insert(note.commitment) {
@@ -474,6 +547,9 @@ impl ResearchPqcNotesState {
             .collect();
         let rest = serde_json::to_vec(&(
             self.sequence,
+            self.epoch,
+            self.archived_note_count,
+            &self.archived_epoch_roots,
             &self.nullifiers,
             &self.supply,
             &self.reservations,
@@ -484,6 +560,10 @@ impl ResearchPqcNotesState {
         let mut hash = Sha256::new();
         hash.update(STATE_DOMAIN);
         hash.update(self.note_count().to_be_bytes());
+        hash.update((self.archived_commitments.len() as u64).to_be_bytes());
+        for c in &self.archived_commitments {
+            hash.update(c.as_bytes());
+        }
         for note in &self.notes {
             hash.update(note.digest());
         }
@@ -693,5 +773,55 @@ impl ResearchPqcNotesState {
             .remove(operation_id)
             .map(drop)
             .ok_or_else(|| "PQC note transition is not pending".into())
+    }
+
+    /// Seals the current active epoch of full notes into compact archived commitments and
+    /// an immutable epoch root digest, opening `MAX_NOTES` fresh active slots without any
+    /// lifetime cap while preserving cross-epoch spendability across `MAX_WINDOW_NOTES`.
+    pub(super) fn rollover_epoch(
+        &mut self,
+        expected_epoch: u64,
+        policy: Option<&DeploymentCryptoPolicy>,
+    ) -> Result<(), String> {
+        let policy = policy
+            .filter(|policy| policy.mode == PqcMode::On)
+            .ok_or("PQC notes exist only on a PQC-on deployment")?;
+        if expected_epoch != self.epoch {
+            return Err(format!(
+                "PQC epoch rollover expected epoch {expected_epoch}, found {}",
+                self.epoch
+            ));
+        }
+        if !self.pending.is_empty() {
+            return Err("cannot roll over PQC note epoch while transitions are pending".into());
+        }
+        if self.notes.is_empty() {
+            return Err("cannot roll over an empty PQC note epoch".into());
+        }
+
+        let mut epoch_hash = Sha256::new();
+        epoch_hash.update(EPOCH_DOMAIN);
+        epoch_hash.update(self.epoch.to_be_bytes());
+        epoch_hash.update(self.archived_note_count.to_be_bytes());
+        epoch_hash.update((self.notes.len() as u64).to_be_bytes());
+        for note in &self.notes {
+            epoch_hash.update(note.digest());
+        }
+        let epoch_root: [u8; 32] = epoch_hash.finalize().into();
+
+        self.archived_epoch_roots.push(epoch_root);
+        self.archived_commitments
+            .extend(self.notes.iter().map(|n| n.note.commitment));
+        if self.archived_commitments.len() > MAX_WINDOW_NOTES {
+            let drop_count = self.archived_commitments.len() - MAX_WINDOW_NOTES;
+            self.archived_commitments.drain(0..drop_count);
+        }
+        self.archived_note_count = self
+            .archived_note_count
+            .checked_add(self.notes.len() as u64)
+            .ok_or("PQC archived note count overflow")?;
+        self.epoch = self.epoch.checked_add(1).ok_or("PQC note epoch overflow")?;
+        self.notes.clear();
+        self.validate(Some(policy))
     }
 }

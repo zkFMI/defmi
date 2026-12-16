@@ -808,13 +808,15 @@ fn the_ledger_stops_at_its_capacity_and_fits_one_stored_document() {
             refused(result, "at capacity");
         }
     }
-    // It is their number that stops the fifth: the four take a small part of the bytes that
-    // may wait.
+    // It is their number that stops the fifth: even five would fit in MAX_PENDING_PROOF_BYTES.
     let waiting_bytes: u64 = waiting[..MAX_PENDING_TRANSITIONS]
         .iter()
         .map(|request| request.proof_len)
         .sum();
-    assert!(waiting_bytes < (MAX_PENDING_PROOF_BYTES / 2) as u64);
+    assert!(
+        waiting_bytes + waiting[MAX_PENDING_TRANSITIONS].proof_len
+            <= MAX_PENDING_PROOF_BYTES as u64
+    );
 
     // An issuance reserves its amount of the published supply when it begins.
     let mut minted = Chain::new();
@@ -890,6 +892,36 @@ fn the_ledger_stops_at_its_capacity_and_fits_one_stored_document() {
 
     let (request, _) = full.issuance(1, &[(1, &alice)]);
     refused(full.submit(Action::begin(request.clone())), "at capacity");
+
+    // Quorum-authorized epoch rollover archives epoch 0 into compact commitments and
+    // immediately unlocks 4,096 fresh active slots (eliminating any lifetime cap!).
+    full.submit(Action::rollover_epoch(0)).unwrap();
+    assert_eq!(full.ledger().epoch(), 1);
+    assert_eq!(full.ledger().active_note_count(), 0);
+    assert_eq!(full.ledger().archived_note_count(), MAX_NOTES as u64);
+    assert_eq!(full.ledger().note_count(), MAX_NOTES as u64);
+
+    // Note #4097 now issues and commits cleanly into epoch 1
+    let (next_req, next_proof) = full.issuance(1, &[(1, &alice)]);
+    let op = next_req.statement.operation_id;
+    full.submit(Action::begin(next_req)).unwrap();
+    for idx in 0..next_proof.len().div_ceil(PROOF_CHUNK_BYTES) {
+        full.submit(Action::Chunk(
+            ProofChunk::from_proof(op, &next_proof, idx as u32).unwrap(),
+        ))
+        .unwrap();
+    }
+    full.submit(Action::Commit(op)).unwrap();
+    assert_eq!(full.ledger().note_count(), (MAX_NOTES as u64) + 1);
+    assert_eq!(full.ledger().active_note_count(), 1);
+    // Cross-epoch commitment window seamlessly spans archived epoch 0 + active epoch 1
+    assert_eq!(
+        full.ledger()
+            .commitments((MAX_NOTES as u64) - 2, 3)
+            .unwrap()
+            .len(),
+        3
+    );
 }
 
 #[test]
@@ -941,7 +973,7 @@ fn the_root_covers_a_waiting_transition_and_each_chunk_of_its_proof() {
     let chain = Chain::new();
     let (request, proof) = chain.issuance(100, &[(70, &alice), (30, &alice)]);
     let operation_id = request.statement.operation_id;
-    assert_eq!(proof.len().div_ceil(PROOF_CHUNK_BYTES), 2);
+    assert!(proof.len() > PROOF_CHUNK_BYTES && proof.len() <= MAX_PROOF_BYTES);
     let mut damaged = proof.clone();
     *damaged.last_mut().unwrap() ^= 1;
     let chunk =
@@ -961,12 +993,18 @@ fn the_root_covers_a_waiting_transition_and_each_chunk_of_its_proof() {
     let mut b = chain.clone();
     b.submit(Action::begin(request.clone())).unwrap();
     assert_eq!(a.root(), b.root());
-    for validator in [&mut a, &mut b] {
-        validator.submit(Action::Chunk(chunk(&proof, 0))).unwrap();
+    let last_chunk = (proof.len().div_ceil(PROOF_CHUNK_BYTES) - 1) as u32;
+    for index in 0..last_chunk {
+        for validator in [&mut a, &mut b] {
+            validator
+                .submit(Action::Chunk(chunk(&proof, index)))
+                .unwrap();
+        }
+        assert_eq!(a.root(), b.root());
     }
-    assert_eq!(a.root(), b.root());
-    a.submit(Action::Chunk(chunk(&proof, 1))).unwrap();
-    b.submit(Action::Chunk(chunk(&damaged, 1))).unwrap();
+    a.submit(Action::Chunk(chunk(&proof, last_chunk))).unwrap();
+    b.submit(Action::Chunk(chunk(&damaged, last_chunk)))
+        .unwrap();
     assert_ne!(a.root(), b.root());
     // Both commits are accepted. The validator that holds the announced bytes lists the
     // notes; the other one's transition ends with nothing.

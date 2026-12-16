@@ -26,6 +26,10 @@ jobs:
         run: cargo fmt --all --check
       - name: Run clippy (default production features, PQC notes enabled)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check backward-compatible PQC feature aliases
+        run: |
+          cargo check -p defmi --features pqc-notes-research --locked
+          cargo check -p defmi-avalanche-vm --features research-pqc-notes --locked
       - name: Check minimal no-default-features build (PQC-notes opt-out)
         run: |
           cargo check -p defmi --no-default-features --locked

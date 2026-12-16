@@ -9,7 +9,9 @@ description = "Non-EVM Avalanche custom VM for QOMM and DeFMI"
 [features]
 default = ["pqc-notes"]
 research-cocode = ["dep:zkfmi-cosnark-trial"]
-# Production post-quantum hash-only (VOLEitH) notes on PqcMode::On deployments (4,096-note window).
+# Production post-quantum hash-only (VOLEitH) notes on PqcMode::On deployments
+# (4,096 full active notes per epoch with quorum-authorized epoch rollover and
+# 65,536-commitment cross-epoch spend history).
 pqc-notes = ["defmi/pqc-notes"]
 # Backward-compatible feature alias for callers previously opting in via `research-pqc-notes`.
 research-pqc-notes = ["pqc-notes"]

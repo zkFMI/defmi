@@ -21,31 +21,42 @@
 //! The hashes inside the proof are the wallet's own: both sides build their preimages from
 //! [`identity_prefix`] and the `OPENING_*` ranges.
 //!
-//! Not proved, and therefore still open:
+//! Proved inside VOLEitH (relation v2):
 //!
-//! - **Whom an output belongs to.** The proof shows that an output commitment opens to
-//!   some owner. It does not tie that owner to the key the note is sealed to, and it does
-//!   not show that the ciphertext holds the opening. A payer can therefore publish, in
-//!   place of a payment, an output that is their own or that nobody can open. A payee has
-//!   been paid only by a note that [`super::PqcNote::open`] opens with their own two keys.
-//! - The wallet's rule that salts and secrets are nonzero.
+//! - Exact value conservation, membership in the named window, nullifier derivation,
+//!   and nonzero witness invariants (`asset`, `salt`, `nullifier_secret`, `owner`,
+//!   and recipient `delivery_key_digest`).
+//! - **Verifiable opening ciphertext & delivery-key binding.** For every holder-created
+//!   output note, the circuit derives `delivery_secret` from the opening's own secrets,
+//!   `delivery_context`, and recipient `delivery_key_digest`, proves bit-for-bit that
+//!   `verifiable_opening.masked_opening` encrypts the exact 232-byte `NoteOpening`
+//!   committed in `note.commitment`, and proves `verifiable_opening.delivery_tag` binds
+//!   `(delivery_secret, delivery_context, owner, delivery_key_digest, commitment)`.
+//!
+//! Explicit cryptographic boundary outside the binary SHA-512 circuit:
+//!
+//! - The 128-byte hybrid KEM envelope (`SealedMessage`, `X25519 + ML-KEM-768 + AES-256-GCM`)
+//!   delivers `(delivery_secret, delivery_key_digest)` to the recipient outside the binary
+//!   circuit (direct ML-KEM-768 Boolean circuits exceed 128 GiB). A payee confirms receipt
+//!   via [`super::PqcNote::open`], which verifies the KEM envelope, delivery key digest,
+//!   `delivery_secret`, `delivery_tag`, `masked_opening`, `commitment`, and `spending_key`.
 //! - That a reservation's venue was given the opening of what was reserved. A venue that
 //!   was not cannot fill it, and it comes back to its owner when it is released.
-//! - A claim: no operation of this ledger needs one.
 
+use super::delivery::{DELIVERY_SECRET_DOMAIN, DELIVERY_STREAM_DOMAIN, DELIVERY_TAG_DOMAIN};
 use super::venue::{self, VenueRelation};
 use super::{
     delivery_context, identity, identity_prefix, policy_encoding, Digest512, NoteOpening,
-    Operation, Reservation, ReservationHead, SpendingKey, TransitionStatement, NULLIFIER_DOMAIN,
-    OPENING_ASSET, OPENING_DOMAIN, OPENING_NULLIFIER_SECRET, OPENING_OWNER, OPENING_SALT,
-    OPENING_VALUE, SPENDING_KEY_DOMAIN, VERSION,
+    Operation, Reservation, ReservationHead, SpendingKey, TransitionStatement, NOTE_OPENING_BYTES,
+    NULLIFIER_DOMAIN, OPENING_ASSET, OPENING_DOMAIN, OPENING_NULLIFIER_SECRET, OPENING_OWNER,
+    OPENING_SALT, OPENING_VALUE, SPENDING_KEY_DOMAIN, VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
 use zkfmi_crypto::mode::DeploymentCryptoPolicy;
 use zkfmi_voleith::gadgets::bytes::{self, Byte};
 use zkfmi_voleith::gadgets::{arith, select, sha512};
-use zkfmi_voleith::{Circuit, Core, Level, Relation, Shape};
+use zkfmi_voleith::{Bit, Circuit, Core, Level, Relation, Shape};
 
 #[cfg(test)]
 mod reserve_tests;
@@ -59,7 +70,7 @@ pub const MAX_WINDOW_NOTES: usize = 1 << 16;
 
 const MEMBERSHIP_DOMAIN: &[u8] = b"DEFMI:PQC-NOTE-MEMBERSHIP:v1";
 const ISSUANCE_DOMAIN: &[u8] = b"DEFMI:PQC-NOTE-ISSUANCE:v1";
-const RELATION_LABEL: &[u8] = b"DEFMI:PQC-NOTE-RELATION:v1";
+const RELATION_LABEL: &[u8] = b"DEFMI:PQC-NOTE-RELATION:v2";
 
 /// A run of consecutive entries of the append-only list of note commitments. Because the
 /// list only grows, a window names the same commitments forever.
@@ -291,7 +302,8 @@ fn draft(
     let mut notes = Vec::with_capacity(outputs.len());
     for (index, (value, recipient)) in outputs.iter().enumerate() {
         let index = u32::try_from(index).map_err(|_| "too many PQC note outputs")?;
-        let opening = NoteOpening::generate(asset_id, *value, recipient.owner, rng)?;
+        let mut opening = NoteOpening::generate(asset_id, *value, recipient.owner, rng)?;
+        opening.bind_delivery_key(policy, &recipient.delivery_key)?;
         let sealed_under = delivery_context(policy, &operation_id, index)?;
         notes.push(opening.seal(policy, &recipient.delivery_key, &sealed_under)?);
         openings.push(opening);
@@ -470,6 +482,17 @@ enum Source {
     },
 }
 
+struct OutputDeliveryPublic {
+    context: [u8; 32],
+    masked_opening: Vec<u8>,
+    delivery_tag: Digest512,
+}
+
+struct OutputPublic {
+    commitment: Digest512,
+    delivery: Option<OutputDeliveryPublic>,
+}
+
 /// The circuit of one transition. Every public value it depends on is fixed by the
 /// transition digest: the policy, the nullifiers and the outputs directly, the window
 /// through the membership root, and the terms through the issuance authority.
@@ -480,7 +503,7 @@ struct NoteRelation<'w> {
     /// The asset of a reservation, which its head publishes.
     reserved_asset: Option<[u8; 32]>,
     /// The commitments created: for a reservation what it reserves, then the output notes.
-    outputs: Vec<Digest512>,
+    outputs: Vec<OutputPublic>,
     witness: PhantomData<&'w ()>,
 }
 
@@ -497,9 +520,12 @@ impl NoteRelation<'_> {
         if statement
             .outputs
             .iter()
-            .any(|note| note.encrypted_opening.is_none())
+            .any(|note| note.encrypted_opening.is_none() || note.verifiable_opening.is_none())
         {
-            return Err("a PQC note that a holder creates carries its encrypted opening".into());
+            return Err(
+                "a PQC note that a holder creates carries its encrypted and verifiable opening"
+                    .into(),
+            );
         }
         let spent = |window: &Window| -> Result<Source, String> {
             let count = window.commitments.len();
@@ -559,6 +585,30 @@ impl NoteRelation<'_> {
                 "a proved PQC note transition creates notes and touches no reservation".into(),
             );
         }
+        let mut outputs =
+            Vec::with_capacity(usize::from(reserved.is_some()) + statement.outputs.len());
+        if let Some(head) = reserved {
+            outputs.push(OutputPublic {
+                commitment: head.remaining_commitment,
+                delivery: None,
+            });
+        }
+        for (index, note) in statement.outputs.iter().enumerate() {
+            let verifiable = note
+                .verifiable_opening
+                .as_ref()
+                .ok_or("a PQC note that a holder creates carries its verifiable opening")?;
+            verifiable.validate_syntax()?;
+            let ctx = delivery_context(&statement.policy, &statement.operation_id, index as u32)?;
+            outputs.push(OutputPublic {
+                commitment: note.commitment,
+                delivery: Some(OutputDeliveryPublic {
+                    context: ctx,
+                    masked_opening: verifiable.masked_opening.clone(),
+                    delivery_tag: verifiable.delivery_tag,
+                }),
+            });
+        }
         let mut bound = RELATION_LABEL.to_vec();
         bound.push(kind);
         bound.extend(digest.as_bytes());
@@ -567,11 +617,7 @@ impl NoteRelation<'_> {
             policy: policy_encoding(&statement.policy)?,
             source,
             reserved_asset: reserved.map(|head| head.asset_id),
-            outputs: reserved
-                .map(|head| head.remaining_commitment)
-                .into_iter()
-                .chain(statement.outputs.iter().map(|note| note.commitment))
-                .collect(),
+            outputs,
             witness: PhantomData,
         })
     }
@@ -651,17 +697,76 @@ impl<'w> Relation for NoteRelation<'w> {
             bytes::assert_equal(circuit, &asset, &bytes::constant(public));
         }
 
+        assert_bytes_nonzero(circuit, &asset);
         let mut created = Vec::new();
         for (index, public) in self.outputs.iter().enumerate() {
             let output = witness.and_then(|w| w.outputs.get(index)).copied();
             let [value, salt, nullifier_secret] = opening_secrets(circuit, output);
             let owner = bytes::secret(circuit, 64, output.map(|o| &o.bytes[OPENING_OWNER]));
+            assert_bytes_nonzero(circuit, &salt);
+            assert_bytes_nonzero(circuit, &nullifier_secret);
+            assert_bytes_nonzero(circuit, &owner);
             let commitment = self.identity(
                 circuit,
                 OPENING_DOMAIN,
                 &[&asset, &value, &salt, &nullifier_secret, &owner],
             );
-            bytes::assert_equal(circuit, &commitment, &bytes::constant(public.as_bytes()));
+            bytes::assert_equal(
+                circuit,
+                &commitment,
+                &bytes::constant(public.commitment.as_bytes()),
+            );
+
+            if let Some(delivery) = &public.delivery {
+                let dk_opt = output.and_then(|o| o.delivery_key_digest());
+                let dk_digest = bytes::secret(
+                    circuit,
+                    64,
+                    dk_opt.as_ref().map(|d| d.as_bytes().as_slice()),
+                );
+                assert_bytes_nonzero(circuit, &dk_digest);
+
+                let ctx = bytes::constant(&delivery.context);
+                let delivery_secret = self.identity(
+                    circuit,
+                    DELIVERY_SECRET_DOMAIN,
+                    &[&salt, &nullifier_secret, &ctx, &dk_digest],
+                );
+
+                let mut pad = Vec::with_capacity(256);
+                let stream_domain = bytes::constant(DELIVERY_STREAM_DOMAIN);
+                for block_idx in 0u32..4 {
+                    let idx_bytes = bytes::constant(&block_idx.to_be_bytes());
+                    let mut stream_in = Vec::with_capacity(DELIVERY_STREAM_DOMAIN.len() + 64 + 4);
+                    stream_in.extend_from_slice(&stream_domain);
+                    stream_in.extend_from_slice(&delivery_secret);
+                    stream_in.extend_from_slice(&idx_bytes);
+                    let block = sha512::sha512(circuit, &stream_in);
+                    pad.extend(block);
+                }
+
+                let mut opening_wires = Vec::with_capacity(NOTE_OPENING_BYTES);
+                opening_wires.extend_from_slice(&asset);
+                opening_wires.extend_from_slice(&value);
+                opening_wires.extend_from_slice(&salt);
+                opening_wires.extend_from_slice(&nullifier_secret);
+                opening_wires.extend_from_slice(&owner);
+
+                let masked = xor_bytes(circuit, &opening_wires, &pad[..NOTE_OPENING_BYTES]);
+                bytes::assert_equal(circuit, &masked, &bytes::constant(&delivery.masked_opening));
+
+                let tag = self.identity(
+                    circuit,
+                    DELIVERY_TAG_DOMAIN,
+                    &[&delivery_secret, &ctx, &owner, &dk_digest, &commitment],
+                );
+                bytes::assert_equal(
+                    circuit,
+                    &tag,
+                    &bytes::constant(delivery.delivery_tag.as_bytes()),
+                );
+            }
+
             created.push(arith::from_be_bytes(&value));
         }
 
@@ -672,4 +777,26 @@ impl<'w> Relation for NoteRelation<'w> {
         let created = arith::sum(circuit, &created);
         arith::assert_equal(circuit, &source, &created);
     }
+}
+
+fn assert_bytes_nonzero<C: Core>(circuit: &mut Circuit<C>, data: &[Byte<C::Wire>]) {
+    let mut any = Bit::Const(false);
+    for &bit in data.iter().flatten() {
+        let not_any = circuit.not(any);
+        let not_bit = circuit.not(bit);
+        let both_zero = circuit.and(not_any, not_bit);
+        any = circuit.not(both_zero);
+    }
+    circuit.assert_equal(any, Bit::Const(true));
+}
+
+fn xor_bytes<C: Core>(
+    circuit: &mut Circuit<C>,
+    a: &[Byte<C::Wire>],
+    b: &[Byte<C::Wire>],
+) -> Vec<Byte<C::Wire>> {
+    a.iter()
+        .zip(b.iter())
+        .map(|(x, y)| std::array::from_fn(|bit| circuit.xor(x[bit], y[bit])))
+        .collect()
 }

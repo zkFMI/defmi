@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 use super::{
     action_digest, canonical_base64, decode, sha512, ABORT_METHOD, BEGIN_METHOD, CHUNK_METHOD,
     COMMIT_METHOD, LEGACY_ABORT_METHOD, LEGACY_BEGIN_METHOD, LEGACY_CHUNK_METHOD,
-    LEGACY_COMMIT_METHOD, PROOF_CHUNK_BYTES,
+    LEGACY_COMMIT_METHOD, PROOF_CHUNK_BYTES, ROLLOVER_METHOD,
 };
 use crate::{
     block::MAX_TRANSACTION_BYTES, execution::require_keys, transaction::TransactionEnvelope,
@@ -20,6 +20,7 @@ const BEGIN_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:BEGIN:v1";
 const CHUNK_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:CHUNK:v1";
 const COMMIT_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:COMMIT:v1";
 const ABORT_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:ABORT:v1";
+const ROLLOVER_DOMAIN: &[u8] = b"QOMM:DEFMI:RESEARCH-PQC-NOTES:ROLLOVER:v1";
 
 /// What a transition is proved against, as a transaction names it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -105,6 +106,13 @@ pub struct OperationRef {
     pub operation_id: Digest512,
 }
 
+/// The body of an epoch rollover transaction.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EpochRolloverRequest {
+    pub expected_epoch: u64,
+}
+
 /// A transaction of this ledger.
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -112,11 +120,16 @@ pub enum Action {
     Chunk(ProofChunk),
     Commit(Digest512),
     Abort(Digest512),
+    RolloverEpoch(EpochRolloverRequest),
 }
 
 impl Action {
     pub fn begin(request: TransitionRequest) -> Self {
         Action::Begin(Box::new(request))
+    }
+
+    pub fn rollover_epoch(expected_epoch: u64) -> Self {
+        Action::RolloverEpoch(EpochRolloverRequest { expected_epoch })
     }
 
     /// The method and the name of the field that carries the transaction's body.
@@ -126,6 +139,7 @@ impl Action {
             Action::Chunk(_) => (CHUNK_METHOD, "chunk"),
             Action::Commit(_) => (COMMIT_METHOD, "commit"),
             Action::Abort(_) => (ABORT_METHOD, "abort"),
+            Action::RolloverEpoch(_) => (ROLLOVER_METHOD, "rollover"),
         }
     }
 
@@ -144,6 +158,7 @@ impl Action {
             }
             COMMIT_METHOD | LEGACY_COMMIT_METHOD => reference(read("commit")?).map(Action::Commit),
             ABORT_METHOD | LEGACY_ABORT_METHOD => reference(read("abort")?).map(Action::Abort),
+            ROLLOVER_METHOD => decode(read("rollover")?, "rollover").map(Action::RolloverEpoch),
             _ => Err(format!("{method} is not a PQC note transaction")),
         }
     }
@@ -164,6 +179,7 @@ impl Action {
             ),
             Action::Commit(operation_id) => action_digest(COMMIT_DOMAIN, operation_id),
             Action::Abort(operation_id) => action_digest(ABORT_DOMAIN, operation_id),
+            Action::RolloverEpoch(rollover) => action_digest(ROLLOVER_DOMAIN, rollover),
         }
     }
 
@@ -182,6 +198,7 @@ impl Action {
                     operation_id: *operation_id,
                 })
             }
+            Action::RolloverEpoch(rollover) => serde_json::to_value(rollover),
         }
         .map_err(|error| error.to_string())?;
         let params = json!({

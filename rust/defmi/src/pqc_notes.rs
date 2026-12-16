@@ -11,8 +11,11 @@
 //! [`venue`] holds what the nodes of a venue prove together about reservations they hold
 //! only shares of: a fill between two of them, and a cancellation.
 
+pub mod delivery;
 pub mod proof;
 pub mod venue;
+
+pub use delivery::{delivery_key_digest, VerifiableOpening, DELIVERY_SEALED_PAYLOAD_BYTES};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256, Sha512};
@@ -73,6 +76,7 @@ impl SpendingKey {
 /// a transaction. Its owned opening buffer is erased when the object is dropped.
 pub struct NoteOpening {
     bytes: Zeroizing<[u8; NOTE_OPENING_BYTES]>,
+    delivery_key_digest: Option<Digest512>,
 }
 
 impl NoteOpening {
@@ -100,7 +104,26 @@ impl NoteOpening {
         {
             return Err("invalid private PQC opening".into());
         }
-        Ok(Self { bytes })
+        Ok(Self {
+            bytes,
+            delivery_key_digest: None,
+        })
+    }
+
+    /// Binds this opening to the recipient's hybrid KEM delivery public key so that
+    /// `proof::prove` can prove delivery-key and verifiable-opening consistency in VOLEitH.
+    pub fn bind_delivery_key(
+        &mut self,
+        policy: &DeploymentCryptoPolicy,
+        recipient_delivery_key: &[u8],
+    ) -> Result<(), String> {
+        let dk = delivery_key_digest(policy, recipient_delivery_key)?;
+        self.delivery_key_digest = Some(dk);
+        Ok(())
+    }
+
+    pub fn delivery_key_digest(&self) -> Option<Digest512> {
+        self.delivery_key_digest
     }
 
     pub fn asset_id(&self) -> [u8; 32] {
@@ -150,10 +173,9 @@ impl NoteOpening {
         Ok(())
     }
 
-    /// Authenticated delivery only, not a proof that a public output is valid.
-    /// The caller pins the recipient and delivery context independently of the
-    /// envelope. Existing SealedMessage uses a 32-byte application context;
-    /// the full-width note commitment is never truncated to produce that value.
+    /// Seals this opening into a verifiable delivery envelope (`SealedMessage` carrying
+    /// the hybrid-KEM-encrypted delivery secret + recipient delivery key digest, alongside
+    /// the SHA-512-CTR `VerifiableOpening` proven inside VOLEitH).
     pub fn seal(
         &self,
         policy: &DeploymentCryptoPolicy,
@@ -161,17 +183,18 @@ impl NoteOpening {
         delivery_context: &[u8; 32],
     ) -> Result<PqcNote, String> {
         let commitment = self.commitment(policy)?;
-        let encrypted_opening = SealedMessage::seal(
+        let (encrypted_opening, verifiable_opening, _) = delivery::seal_verifiable_opening(
+            policy,
+            &self.bytes,
+            &commitment,
             recipient,
-            SealingPurpose::NoteOpening,
             delivery_context,
-            self.bytes.as_ref(),
-        )
-        .map_err(|_| "PQC opening encryption failed")?;
+        )?;
         Ok(PqcNote {
             version: VERSION,
             commitment,
             encrypted_opening: Some(encrypted_opening),
+            verifiable_opening: Some(verifiable_opening),
         })
     }
 
@@ -185,11 +208,26 @@ impl NoteOpening {
         delivery_context: &[u8; 32],
     ) -> Result<(PqcNote, SealingWitness), String> {
         let commitment = self.commitment(policy)?;
+        let dk_digest = delivery_key_digest(policy, recipient)?;
+        let delivery_secret =
+            delivery::derive_delivery_secret(policy, &self.bytes, delivery_context, &dk_digest)?;
+        let masked = delivery::apply_opening_stream(&self.bytes, &delivery_secret);
+        let delivery_tag = delivery::compute_delivery_tag(
+            policy,
+            &delivery_secret,
+            delivery_context,
+            &self.bytes[OPENING_OWNER],
+            &dk_digest,
+            &commitment,
+        )?;
+        let mut payload = Zeroizing::new([0u8; DELIVERY_SEALED_PAYLOAD_BYTES]);
+        payload[..64].copy_from_slice(delivery_secret.as_ref());
+        payload[64..128].copy_from_slice(dk_digest.as_bytes());
         let (encrypted_opening, witness) = SealedMessage::seal_for_private_proof(
             recipient,
             SealingPurpose::NoteOpening,
             delivery_context,
-            self.bytes.as_ref(),
+            payload.as_ref(),
         )
         .map_err(|_| "PQC opening proof-witness encryption failed")?;
         Ok((
@@ -197,6 +235,10 @@ impl NoteOpening {
                 version: VERSION,
                 commitment,
                 encrypted_opening: Some(encrypted_opening),
+                verifiable_opening: Some(VerifiableOpening {
+                    masked_opening: masked.to_vec(),
+                    delivery_tag,
+                }),
             },
             witness,
         ))
@@ -323,6 +365,8 @@ pub struct PqcNote {
     pub commitment: Digest512,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypted_opening: Option<SealedMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifiable_opening: Option<VerifiableOpening>,
 }
 
 impl PqcNote {
@@ -332,12 +376,13 @@ impl PqcNote {
             version: VERSION,
             commitment,
             encrypted_opening: None,
+            verifiable_opening: None,
         }
     }
 
-    /// Recover an owned opening, verifying both its full commitment and the
-    /// recipient's separate spending key. Decryption alone is not ownership.
-    /// This wallet check is NOT a public proof verifier or spend authorization.
+    /// Recover an owned opening, verifying the hybrid KEM envelope, recipient delivery
+    /// key digest, SHA-512-CTR verifiable opening ciphertext, delivery tag, full
+    /// commitment, and the recipient's separate spending key.
     pub fn open(
         &self,
         policy: &DeploymentCryptoPolicy,
@@ -347,20 +392,20 @@ impl PqcNote {
     ) -> Result<NoteOpening, String> {
         require_policy(policy)?;
         self.validate_syntax()?;
-        let plaintext = self
-            .encrypted_opening
-            .as_ref()
-            .ok_or("this PQC note carries no opening: its owner derives it")?
-            .open(
-                recipient,
-                SealingPurpose::NoteOpening,
-                delivery_context,
-                NOTE_OPENING_BYTES,
-            )
-            .map_err(|_| "PQC opening authentication failed")?;
-        let mut bytes = Zeroizing::new([0; NOTE_OPENING_BYTES]);
-        bytes.copy_from_slice(&plaintext);
-        let opening = NoteOpening::from_private_bytes(bytes)?;
+        let (sealed, verifiable) = match (&self.encrypted_opening, &self.verifiable_opening) {
+            (Some(sealed), Some(verifiable)) => (sealed, verifiable),
+            _ => return Err("this PQC note carries no opening: its owner derives it".into()),
+        };
+        let (bytes, dk_digest) = delivery::open_verifiable_opening(
+            policy,
+            &self.commitment,
+            sealed,
+            verifiable,
+            recipient,
+            delivery_context,
+        )?;
+        let mut opening = NoteOpening::from_private_bytes(bytes)?;
+        opening.delivery_key_digest = Some(dk_digest);
         if opening.commitment(policy)? != self.commitment {
             return Err("PQC opening commitment mismatch".into());
         }
@@ -373,11 +418,16 @@ impl PqcNote {
             return Err("unsupported PQC note version".into());
         }
         self.commitment.require_nonzero()?;
-        self.encrypted_opening.as_ref().map_or(Ok(()), |sealed| {
-            sealed
-                .validate(SealingPurpose::NoteOpening, NOTE_OPENING_BYTES)
+        match (&self.encrypted_opening, &self.verifiable_opening) {
+            (None, None) => Ok(()),
+            (Some(sealed), Some(verifiable)) => sealed
+                .validate(SealingPurpose::NoteOpening, DELIVERY_SEALED_PAYLOAD_BYTES)
                 .map_err(|_| "invalid PQC note opening envelope".into())
-        })
+                .and_then(|()| verifiable.validate_syntax()),
+            _ => {
+                Err("PQC note encrypted and verifiable opening fields must appear together".into())
+            }
+        }
     }
 
     /// The accumulator commits to the ciphertext too. Computing this ID does

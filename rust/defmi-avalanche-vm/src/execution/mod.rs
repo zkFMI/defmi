@@ -405,6 +405,8 @@ fn require_supported_deployment_crypto_path(state: &State, method: &str) -> Resu
         #[cfg(feature = "pqc-notes")]
         "defmivm.issuePqcNoteAbort",
         #[cfg(feature = "pqc-notes")]
+        "defmivm.rolloverPqcNoteEpoch",
+        #[cfg(feature = "pqc-notes")]
         "defmivm.issueResearchPqcNoteBegin",
         #[cfg(feature = "pqc-notes")]
         "defmivm.issueResearchPqcNoteProofChunk",

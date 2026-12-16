@@ -49,21 +49,25 @@ pub use client::{
 };
 pub use ledger::{NoteReceipt, ResearchPqcNotesState};
 pub use query::QUERY_METHODS;
-pub use wire::{Action, BasisRequest, OperationRef, ProofChunk, TransitionRequest};
+pub use wire::{
+    Action, BasisRequest, EpochRolloverRequest, OperationRef, ProofChunk, TransitionRequest,
+};
 
 pub const BEGIN_METHOD: &str = "defmivm.issuePqcNoteBegin";
 pub const CHUNK_METHOD: &str = "defmivm.issuePqcNoteProofChunk";
 pub const COMMIT_METHOD: &str = "defmivm.issuePqcNoteCommit";
 pub const ABORT_METHOD: &str = "defmivm.issuePqcNoteAbort";
+pub const ROLLOVER_METHOD: &str = "defmivm.rolloverPqcNoteEpoch";
 pub const LEGACY_BEGIN_METHOD: &str = "defmivm.issueResearchPqcNoteBegin";
 pub const LEGACY_CHUNK_METHOD: &str = "defmivm.issueResearchPqcNoteProofChunk";
 pub const LEGACY_COMMIT_METHOD: &str = "defmivm.issueResearchPqcNoteCommit";
 pub const LEGACY_ABORT_METHOD: &str = "defmivm.issueResearchPqcNoteAbort";
-pub const METHODS: [&str; 8] = [
+pub const METHODS: [&str; 9] = [
     BEGIN_METHOD,
     CHUNK_METHOD,
     COMMIT_METHOD,
     ABORT_METHOD,
+    ROLLOVER_METHOD,
     LEGACY_BEGIN_METHOD,
     LEGACY_CHUNK_METHOD,
     LEGACY_COMMIT_METHOD,
@@ -76,8 +80,8 @@ pub const MAX_PROOF_BYTES: usize = 8 * 1024 * 1024;
 /// Proof bytes all pending transitions may reserve together.
 pub const MAX_PENDING_PROOF_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PENDING_TRANSITIONS: usize = 4;
-/// Notes the ledger holds. With pending proofs at their limit the encoded state stays
-/// well under what one stored document may be; a test ties this to the real note size.
+/// Active full notes retained per epoch before quorum-authorized epoch rollover archives
+/// their encrypted openings into compact commitment epochs (eliminating any lifetime cap).
 pub const MAX_NOTES: usize = 4096;
 
 #[allow(clippy::too_many_arguments)]
@@ -110,6 +114,12 @@ pub(crate) fn execute(
             before_root,
         )?,
         Action::Abort(operation_id) => state.research_pqc_notes.abort(&operation_id)?,
+        Action::RolloverEpoch(rollover) => {
+            let policy = state.deployment_crypto_policy.clone();
+            state
+                .research_pqc_notes
+                .rollover_epoch(rollover.expected_epoch, policy.as_ref())?;
+        }
     }
     let ledger = &mut state.research_pqc_notes;
     ledger.sequence = ledger

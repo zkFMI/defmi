@@ -65,6 +65,7 @@ fn opt_out_build_rejects_pqc_note_transactions() {
         "defmivm.issuePqcNoteProofChunk",
         "defmivm.issuePqcNoteCommit",
         "defmivm.issuePqcNoteAbort",
+        "defmivm.rolloverPqcNoteEpoch",
         "defmivm.issueResearchPqcNoteBegin",
         "defmivm.issueResearchPqcNoteProofChunk",
         "defmivm.issueResearchPqcNoteCommit",
@@ -89,6 +90,7 @@ fn default_build_enables_pqc_note_methods_but_rejects_non_empty_state_under_pqc_
         "defmivm.issuePqcNoteProofChunk",
         "defmivm.issuePqcNoteCommit",
         "defmivm.issuePqcNoteAbort",
+        "defmivm.rolloverPqcNoteEpoch",
     ] {
         TransactionEnvelope::new(method, serde_json::json!({}))
             .expect("PQC note production method must be enabled in default build");

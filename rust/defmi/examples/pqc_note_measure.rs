@@ -83,7 +83,13 @@ fn main() {
     let delivery = HybridKemKey::generate().expect("delivery key");
     let key = SpendingKey::generate(&mut OsRng).expect("spending key");
     let owner = key.commitment(&policy).expect("owner");
-    let note = |value| NoteOpening::generate(ASSET, value, owner, &mut OsRng).expect("opening");
+    let note = |value| {
+        let mut opening = NoteOpening::generate(ASSET, value, owner, &mut OsRng).expect("opening");
+        opening
+            .bind_delivery_key(&policy, &delivery.public_key())
+            .expect("bind delivery key");
+        opening
+    };
     let operation_id = random_digest();
     let seal = |outputs: &[&NoteOpening]| {
         outputs

@@ -107,6 +107,8 @@ pub const ISSUE_METHODS: &[&str] = &[
     #[cfg(feature = "pqc-notes")]
     "defmivm.issuePqcNoteAbort",
     #[cfg(feature = "pqc-notes")]
+    "defmivm.rolloverPqcNoteEpoch",
+    #[cfg(feature = "pqc-notes")]
     "defmivm.issueResearchPqcNoteBegin",
     #[cfg(feature = "pqc-notes")]
     "defmivm.issueResearchPqcNoteProofChunk",

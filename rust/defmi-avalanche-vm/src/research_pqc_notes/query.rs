@@ -27,6 +27,9 @@ impl ResearchPqcNotesState {
         match method {
             "defmivm.pqcNoteLedger" | "defmivm.researchPqcNoteLedger" => Ok(json!({
                 "sequence": self.sequence,
+                "epoch": self.epoch(),
+                "activeNoteCount": self.active_note_count(),
+                "archivedNoteCount": self.archived_note_count(),
                 "noteCount": self.note_count(),
                 "nullifierCount": self.nullifiers.len(),
                 "reservationCount": self.reservation_count(),
