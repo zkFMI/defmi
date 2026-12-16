@@ -922,6 +922,11 @@ fn the_ledger_stops_at_its_capacity_and_fits_one_stored_document() {
             .len(),
         3
     );
+    // Premature rollover of a non-full epoch (only 1 active note) must fail closed
+    refused(
+        full.submit(Action::rollover_epoch(1)),
+        "requires a full active epoch",
+    );
 }
 
 #[test]

@@ -395,7 +395,7 @@ impl ResearchPqcNotesState {
         let unbound = Digest512::from_bytes([0; 64]);
 
         if self.archived_commitments.len() > MAX_WINDOW_NOTES
-            || self.archived_commitments.len() as u64 > self.archived_note_count
+            || self.archived_commitments.len() as u64 != self.archived_note_count
             || self.archived_epoch_roots.len() as u64 != self.epoch
         {
             return Err("PQC archived epoch metadata is inconsistent".into());
@@ -795,8 +795,21 @@ impl ResearchPqcNotesState {
         if !self.pending.is_empty() {
             return Err("cannot roll over PQC note epoch while transitions are pending".into());
         }
-        if self.notes.is_empty() {
-            return Err("cannot roll over an empty PQC note epoch".into());
+        if self.notes.len() < MAX_NOTES {
+            return Err(format!(
+                "PQC note epoch rollover requires a full active epoch of {MAX_NOTES} notes (have {})",
+                self.notes.len()
+            ));
+        }
+        let next_archived = self
+            .archived_commitments
+            .len()
+            .checked_add(self.notes.len())
+            .ok_or("PQC archived commitment count overflow")?;
+        if next_archived > MAX_WINDOW_NOTES {
+            return Err(format!(
+                "PQC archived commitment capacity ({MAX_WINDOW_NOTES}) reached; lossless rollover refuses to drop unspent commitments"
+            ));
         }
 
         let mut epoch_hash = Sha256::new();
@@ -812,10 +825,6 @@ impl ResearchPqcNotesState {
         self.archived_epoch_roots.push(epoch_root);
         self.archived_commitments
             .extend(self.notes.iter().map(|n| n.note.commitment));
-        if self.archived_commitments.len() > MAX_WINDOW_NOTES {
-            let drop_count = self.archived_commitments.len() - MAX_WINDOW_NOTES;
-            self.archived_commitments.drain(0..drop_count);
-        }
         self.archived_note_count = self
             .archived_note_count
             .checked_add(self.notes.len() as u64)
