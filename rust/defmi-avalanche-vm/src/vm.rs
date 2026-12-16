@@ -1052,6 +1052,7 @@ impl QommVm {
                         | "defmivm.settlementVerifier"
                         | "defmivm.admissionCursor"
                         | "defmivm.crossDomain"
+                        | "defmivm.crossDomainOpsStatus"
                         | "defmivm.crossDomainLeg"
                         | "defmivm.crossDomainCommittee"
                         | "defmivm.bojLiquidity"
@@ -1624,6 +1625,106 @@ fn canonical_state_snapshot(
                     "claimed": claimed,
                     "refunded": refunded,
                 }
+            }))
+        }
+        "defmivm.crossDomainOpsStatus" => {
+            if params.as_object().is_none_or(|object| !object.is_empty()) {
+                return Err(RpcFailure::InvalidParams(
+                    "crossDomainOpsStatus takes an empty object".into(),
+                ));
+            }
+            let domain = state.cross_domain_local_domain.as_ref().map(|domain| {
+                json!({
+                    "networkID": domain.network_id,
+                    "chainID": hex::encode(domain.chain_id),
+                    "defmiID": hex::encode(domain.defmi_id),
+                    "domainID": hex::encode(domain.id()),
+                })
+            });
+            let mut prepared = 0u64;
+            let mut armed = 0u64;
+            let mut claimed = 0u64;
+            let mut refunded = 0u64;
+            let mut pending_escrows = Vec::new();
+            for (leg_id, record) in &state.cross_domain.legs {
+                match record.status {
+                    defmi::cross_domain::LegStatus::Prepared => prepared += 1,
+                    defmi::cross_domain::LegStatus::Armed => armed += 1,
+                    defmi::cross_domain::LegStatus::Claimed => claimed += 1,
+                    defmi::cross_domain::LegStatus::Refunded => refunded += 1,
+                }
+                if matches!(
+                    record.status,
+                    defmi::cross_domain::LegStatus::Prepared
+                        | defmi::cross_domain::LegStatus::Armed
+                ) {
+                    let status_label = match record.status {
+                        defmi::cross_domain::LegStatus::Prepared => "prepared",
+                        defmi::cross_domain::LegStatus::Armed => "armed",
+                        _ => unreachable!(),
+                    };
+                    let arm_expired = accepted_at > record.prepare.arm_deadline;
+                    let claim_expired = accepted_at > record.prepare.claim_deadline;
+                    let peer_refunded = matches!(
+                        record.peer_finality,
+                        Some(defmi::cross_domain::PeerFinality::Refunded(_))
+                    );
+                    let refundable_by_time = (record.status
+                        == defmi::cross_domain::LegStatus::Prepared
+                        || (record.status == defmi::cross_domain::LegStatus::Armed
+                            && peer_refunded))
+                        && accepted_at >= record.prepare.refund_after;
+                    pending_escrows.push(json!({
+                        "localLegID": hex::encode(leg_id),
+                        "remoteDomainID": hex::encode(record.prepare.remote_domain.id()),
+                        "status": status_label,
+                        "preparedAt": record.prepared_at,
+                        "armedAt": record.armed_at,
+                        "armDeadline": record.prepare.arm_deadline,
+                        "claimDeadline": record.prepare.claim_deadline,
+                        "refundAfter": record.prepare.refund_after,
+                        "armExpired": arm_expired,
+                        "claimExpired": claim_expired,
+                        "refundableByTime": refundable_by_time,
+                        "peerFinality": record.peer_finality,
+                        "remotePrepareReceipt": record.remote_prepare_receipt.map(hex::encode),
+                        "remoteClaimReceipt": record.remote_claim_receipt.map(hex::encode),
+                    }));
+                }
+            }
+            let committees: Vec<Value> = state
+                .cross_domain_committees
+                .values()
+                .map(|committee| {
+                    json!({
+                        "domainID": hex::encode(committee.domain.id()),
+                        "networkID": committee.domain.network_id,
+                        "chainID": hex::encode(committee.domain.chain_id),
+                        "defmiID": hex::encode(committee.domain.defmi_id),
+                        "epoch": committee.epoch,
+                        "quorumWeight": committee.quorum_weight,
+                        "memberCount": committee.members.len(),
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "stateRoot": state_root,
+                "acceptedHeight": accepted_height,
+                "acceptedAt": accepted_at,
+                "blockID": accepted_block_id.to_string(),
+                "blockIDHex": hex::encode(accepted_block_id.0),
+                "localDomain": domain,
+                "peerFinalityRequired": state.cross_domain.peer_finality_required,
+                "committees": committees,
+                "legCount": state.cross_domain.legs.len(),
+                "consumedReceiptCount": state.cross_domain.consumed_receipts.len(),
+                "status": {
+                    "prepared": prepared,
+                    "armed": armed,
+                    "claimed": claimed,
+                    "refunded": refunded,
+                },
+                "pendingEscrows": pending_escrows,
             }))
         }
         "defmivm.crossDomainLeg" => {
@@ -3880,5 +3981,93 @@ mod tests {
         assert_eq!(detail["keys"]["settlement"]["epoch"], 1);
         assert!(detail.get("balance").is_none());
         assert!(detail.get("accountNumber").is_none());
+    }
+
+    #[test]
+    fn cross_domain_ops_status_reports_committees_peer_finality_and_pending_escrows() {
+        let mut state = State::default();
+        let local = defmi::cross_domain::Domain {
+            network_id: 43113,
+            chain_id: [1; 32],
+            defmi_id: [2; 32],
+        };
+        let remote = defmi::cross_domain::Domain {
+            network_id: 43114,
+            chain_id: [3; 32],
+            defmi_id: [4; 32],
+        };
+        state.cross_domain_local_domain = Some(local.clone());
+        state.cross_domain.peer_finality_required = true;
+        let committee = defmi::cross_domain::Committee {
+            domain: remote.clone(),
+            epoch: 2,
+            quorum_weight: 2,
+            members: Vec::new(),
+        };
+        state.cross_domain_committees.insert(
+            crate::state::cross_domain_committee_key(&remote.id(), committee.epoch),
+            committee,
+        );
+        let leg = defmi::cross_domain::PrepareLeg {
+            local_leg_id: [9; 32],
+            local_domain: local,
+            remote_domain: remote.clone(),
+            expected_remote_prepare_binding: [10; 32],
+            expected_remote_claim_binding: [11; 32],
+            owner_commitment: [12; 32],
+            escrow_commitment: [13; 32],
+            destination_commitment: [14; 32],
+            asset_commitment: [15; 32],
+            amount_commitment: [16; 32],
+            local_instruction_digest: [17; 32],
+            local_relation_proof_digest: [18; 32],
+            reserve_transfer_digest: [19; 32],
+            claim_transfer_digest: [20; 32],
+            refund_transfer_digest: [21; 32],
+            arm_deadline: 100,
+            claim_deadline: 200,
+            refund_after: 150,
+            release_condition: [22; 32],
+        };
+        state.cross_domain.legs.insert(
+            leg.local_leg_id,
+            defmi::cross_domain::LegRecord {
+                prepare: leg,
+                status: defmi::cross_domain::LegStatus::Armed,
+                prepared_at: 50,
+                armed_at: Some(80),
+                claimed_at: None,
+                refunded_at: None,
+                peer_finality: Some(defmi::cross_domain::PeerFinality::Armed([34; 32])),
+                remote_prepare_receipt: Some([33; 32]),
+                remote_claim_receipt: None,
+            },
+        );
+        state.cross_domain.consumed_receipts.insert([33; 32]);
+        state.cross_domain.consumed_receipts.insert([34; 32]);
+
+        let ops = canonical_state_snapshot(
+            &state,
+            "defmivm.crossDomainOpsStatus",
+            &json!({}),
+            42,
+            160,
+            Id([77; 32]),
+        )
+        .unwrap_or_else(|_| panic!("crossDomainOpsStatus failed"));
+
+        assert_eq!(ops["acceptedHeight"], 42);
+        assert_eq!(ops["acceptedAt"], 160);
+        assert_eq!(ops["peerFinalityRequired"], true);
+        assert_eq!(ops["committees"].as_array().unwrap().len(), 1);
+        assert_eq!(ops["committees"][0]["epoch"], 2);
+        assert_eq!(ops["status"]["armed"], 1);
+        let pending = ops["pendingEscrows"].as_array().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0]["status"], "armed");
+        assert!(pending[0]["peerFinality"].get("armed").is_some());
+        // Armed legs with PeerFinality::Armed must NOT be marked refundableByTime even past refund_after!
+        assert_eq!(pending[0]["refundableByTime"], false);
+        assert_eq!(pending[0]["remotePrepareReceipt"], hex::encode([33; 32]));
     }
 }

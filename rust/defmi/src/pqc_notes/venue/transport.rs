@@ -688,11 +688,8 @@ mod tests {
         let held = vec![sec_res.clone(), cash_res.clone()];
         let results: Vec<(TransitionStatement, Vec<u8>)> = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(7);
-            for (i, ((listener, signer), node)) in listeners
-                .into_iter()
-                .zip(signers.into_iter())
-                .zip(nodes.into_iter())
-                .enumerate()
+            for (i, ((listener, signer), node)) in
+                listeners.into_iter().zip(signers).zip(nodes).enumerate()
             {
                 let peers_i = peers.clone();
                 let held_i = held.clone();
