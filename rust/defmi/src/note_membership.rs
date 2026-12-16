@@ -18,7 +18,7 @@ use zkfmi_zk::pedersen::Pedersen;
 const MAX_RING: usize = 4096;
 const MAX_PROOF: usize = 8 + 32 * (8 + 4 * 12);
 
-fn linking_generator() -> &'static RistrettoPoint {
+pub(crate) fn linking_generator() -> &'static RistrettoPoint {
     static GENERATOR: OnceLock<RistrettoPoint> = OnceLock::new();
     GENERATOR.get_or_init(|| {
         *TriptychParameters::new(2, 2)

@@ -202,6 +202,7 @@ impl ReceivableSpend {
     /// Construct an RPC package from the standard wallet proof and canonical
     /// ring outputs. `Spend` must have been built against `context`, with the
     /// same `input_lock` eligibility predicate.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_spend<R: rand_core::RngCore + rand_core::CryptoRng>(
         receivable_note: [u8; 32],
         ring: &[NoteOutput],
@@ -423,6 +424,7 @@ impl ReceivableSpend {
         Ok(ring)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn verify_against_ring<R: rand_core::RngCore + rand_core::CryptoRng>(
         &self,
         ring: &[NoteOutput],
@@ -448,6 +450,7 @@ impl ReceivableSpend {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_note_proof<R: rand_core::RngCore + rand_core::CryptoRng>(
     ring_outputs: &[NoteOutput],
     outputs: &[NoteOutput],

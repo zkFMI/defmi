@@ -103,7 +103,7 @@ fn native_receivable_spend_applies_and_replay_or_mutation_fails_closed() {
         input_lock,
         output_lock,
         &input_opening,
-        &[(recipient.address.clone(), 40)],
+        &[(recipient.address, 40)],
         context,
         &mut rng,
     )
@@ -224,7 +224,7 @@ fn receivables(size: usize, rng: &mut ChaCha20Rng) -> Receivables {
     let mut opening = None;
     for position in 0..size {
         let owner = if position == 0 {
-            holder.address.clone()
+            holder.address
         } else {
             Wallet::new(rng).address
         };
@@ -290,10 +290,7 @@ fn builder_and_ledger_agree_on_which_ring_sizes_a_spend_may_name() {
         let mut fixture = receivables(size, &mut rng);
         let input = fixture.ring[0].note_id;
         let recipient = Wallet::new(&mut rng);
-        let destinations = [
-            (recipient.address.clone(), 40),
-            (fixture.holder.address.clone(), 60),
-        ];
+        let destinations = [(recipient.address, 40), (fixture.holder.address, 60)];
 
         // The membership proof itself is indifferent to the rule: built
         // and packaged by hand, it exists for every one of these sizes.
@@ -393,10 +390,7 @@ fn ledger_refuses_a_built_package_whose_ring_was_resized_afterwards() {
         UNLOCKED,
         UNLOCKED,
         &fixture.opening,
-        &[
-            (recipient.address, 40),
-            (fixture.holder.address.clone(), 60),
-        ],
+        &[(recipient.address, 40), (fixture.holder.address, 60)],
         DIMENSION_CONTEXT,
         &mut rng,
     )

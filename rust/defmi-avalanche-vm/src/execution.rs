@@ -984,6 +984,7 @@ struct ProductReleaseDto {
     refund_leg: StateLegDto,
 }
 
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(feature = "research-pqc-notes"), allow(unused_variables))]
 pub(crate) fn execute(
     state: &mut State,

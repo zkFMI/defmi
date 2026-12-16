@@ -709,3 +709,156 @@ fn a_period_past_the_end_of_the_clock_saturates_rather_than_wrapping() {
     let far = Rolling::new("mandate", 86_400, u64::MAX - 10).unwrap();
     assert_eq!(far.ends_at(u64::MAX), u64::MAX);
 }
+
+#[test]
+fn audit_package_proves_complete_inflow_outflow_partition_without_revealing_spend_key() {
+    use defmi::viewing::{verify_audit_package, AuditAnchor, NullifierLinkProof};
+
+    let mut rng = OsRng;
+    let key = asset_key();
+    let mut ledger = NoteLedger::new(Pedersen::new(b"qomm:defmi:note:v1"), BITS);
+    let owner = ScopedWallet::new(&mut rng);
+    let receiver = ScopedWallet::new(&mut rng);
+    // Seed pool with decoys and two real notes in scope "q1-jgb"
+    fill(&mut ledger, &receiver, &["other"], 4);
+    let mut add_note = |val: u64| {
+        let b = Scalar::random(&mut rng);
+        let note = ledger
+            .build_note(
+                &owner.address("q1-jgb"),
+                val,
+                key.commit_u64(val, &b),
+                &b,
+                &mut rng,
+            )
+            .unwrap();
+        ledger.add(note)
+    };
+    let idx1 = add_note(1_000);
+    let _idx2 = add_note(2_500);
+    // Spend the first note (1,000) to receiver
+    let wallet = owner.wallet("q1-jgb");
+    let (_, opening1) = ledger
+        .scan(&wallet, &key)
+        .into_iter()
+        .find(|(i, _)| *i == idx1)
+        .unwrap();
+    let ring = defmi::notes::ring_for(ledger.notes.len(), idx1, 4, 77).unwrap();
+    let spend = ledger
+        .build_spend(
+            &ring,
+            idx1,
+            &opening1,
+            &key.g,
+            &Scalar::ZERO,
+            &[(receiver.address("recv"), 1_000)],
+            b"audit-spend-ctx",
+            &mut rng,
+        )
+        .unwrap();
+    ledger.apply_spend(&spend.proof, spend.notes).unwrap();
+
+    let grant = owner.grant("q1-jgb", "regulator-a", NOW, 90);
+    let anchor = AuditAnchor {
+        deployment_id: "dep-1".into(),
+        chain_id: "chain-1".into(),
+        block_height: 42,
+        state_root: ledger.snapshot(),
+    };
+    let package = owner
+        .build_audit_package(
+            &ledger,
+            anchor.clone(),
+            "q1-jgb",
+            "regulator-a",
+            &key,
+            NOW + 5,
+            &mut rng,
+        )
+        .unwrap();
+
+    let summary = verify_audit_package(
+        &package,
+        &grant,
+        &owner.public_identity(),
+        &ledger,
+        &anchor,
+        &key,
+        NOW + 10,
+    )
+    .unwrap();
+    assert_eq!(summary.gross_received, 3_500);
+    assert_eq!(summary.total_spent, 1_000);
+    assert_eq!(summary.closing_unspent_balance, 2_500);
+    assert_eq!(summary.note_count, 2);
+    assert_eq!(summary.spent_count, 1);
+    assert_eq!(summary.unspent_count, 1);
+
+    // Negative 1 (A02 completeness): omitting the spent note fails even if re-signed
+    let mut omitted = package.clone();
+    omitted.entries.retain(|e| !e.spent);
+    omitted.total_spent = 0;
+    omitted.gross_received = 2_500;
+    omitted.signature = Some(owner.sign_audit_package(&omitted));
+    assert!(verify_audit_package(
+        &omitted,
+        &grant,
+        &owner.public_identity(),
+        &ledger,
+        &anchor,
+        &key,
+        NOW + 10,
+    )
+    .is_err());
+
+    // Negative 2 (A02 soundness): flipping a spent note's status or substituting a fake nullifier fails
+    let mut flipped = package.clone();
+    flipped.entries[0].spent = false;
+    flipped.total_spent = 0;
+    flipped.closing_unspent_balance = 3_500;
+    flipped.signature = Some(owner.sign_audit_package(&flipped));
+    assert!(verify_audit_package(
+        &flipped,
+        &grant,
+        &owner.public_identity(),
+        &ledger,
+        &anchor,
+        &key,
+        NOW + 10,
+    )
+    .is_err());
+
+    let mut forged = package.clone();
+    let fake_serial = Scalar::random(&mut rng);
+    forged.entries[0].link_proof = NullifierLinkProof {
+        nullifier: defmi::notes::note_nullifier(&fake_serial),
+        challenge: forged.entries[0].link_proof.challenge,
+        response: forged.entries[0].link_proof.response,
+    };
+    forged.entries[0].spent = false;
+    forged.signature = Some(owner.sign_audit_package(&forged));
+    assert!(verify_audit_package(
+        &forged,
+        &grant,
+        &owner.public_identity(),
+        &ledger,
+        &anchor,
+        &key,
+        NOW + 10,
+    )
+    .is_err());
+
+    // Negative 3 (A06 anchor binding): wrong block height or state root fails
+    let mut wrong_anchor = anchor.clone();
+    wrong_anchor.block_height = 43;
+    assert!(verify_audit_package(
+        &package,
+        &grant,
+        &owner.public_identity(),
+        &ledger,
+        &wrong_anchor,
+        &key,
+        NOW + 10,
+    )
+    .is_err());
+}

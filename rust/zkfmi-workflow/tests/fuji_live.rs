@@ -58,7 +58,7 @@ fn key(id: &str, purpose: KeyPurpose, now: u64) -> (HybridSigner, KeyRecord, Str
         rotation_proof: None,
         dekyx_binding: None,
     };
-    (signer, record, hex::encode(&*seeds))
+    (signer, record, hex::encode(*seeds))
 }
 #[test]
 #[ignore = "requires explicit Fuji test wallet funding; broadcasts exactly 0.25 test USDC"]

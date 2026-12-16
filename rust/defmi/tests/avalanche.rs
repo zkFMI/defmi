@@ -470,6 +470,43 @@ fn explicitly_bounded_acceptance_observation_still_expires() {
 }
 
 #[test]
+fn five_state_finality_distinguishes_state_synced_accepted_without_receipt() {
+    use defmi::avalanche::TransactionFinality;
+    let client = AvalancheRpcClient::with_transport(
+        "http://127.0.0.1:9650/ext/bc/id",
+        Duration::from_secs(1),
+        true,
+        |request, _| {
+            let request: Value = serde_json::from_slice(request).unwrap();
+            Ok(serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "result": {
+                    "status": "accepted",
+                    "receiptAvailable": false,
+                    "txID": "synced-tx",
+                },
+            }))
+            .unwrap())
+        },
+    )
+    .unwrap();
+    let finality = client.tx_status_finality("synced-tx").unwrap();
+    assert_eq!(
+        finality,
+        TransactionFinality::AcceptedWithoutReceipt {
+            tx_id: "synced-tx".into()
+        }
+    );
+    assert!(finality.is_terminal());
+    assert!(finality.is_accepted());
+    let err = client
+        .wait_finality("synced-tx", Duration::from_millis(1))
+        .unwrap_err();
+    assert!(err.contains("do not reissue"));
+}
+
+#[test]
 fn rpc_reads_one_root_consistent_account_free_authoring_snapshot() {
     let root = h("canonical-root");
     let asset = h("asset:JPY");

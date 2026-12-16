@@ -280,6 +280,7 @@ impl Run {
         Ok(())
     }
 
+    #[allow(clippy::type_complexity)]
     fn ledger(&self) -> Result<(NoteLedger, Vec<NoteOutput>, Vec<[u8; 32]>), String> {
         if let Some(network) = &self.network {
             let records = network.notes(self.state.root())?;
@@ -450,6 +451,7 @@ impl AssetWitness {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn issue_note(
     run: &mut Run,
     issuer: &CsdIssuerDefinition,
@@ -551,6 +553,7 @@ fn ca_point(bytes: [u8; 32]) -> Result<curve25519_dalek::RistrettoPoint, String>
     defmi::confidential_assets::point(&bytes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reserve(
     run: &mut Run,
     scope: &ApplicationReserveScope,

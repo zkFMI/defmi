@@ -171,3 +171,150 @@ fn fresh_operation_id(rng: &mut impl CryptoRngCore) -> Digest512 {
     rng.fill_bytes(&mut bytes);
     Digest512::from_bytes(bytes)
 }
+
+/// Explicit three-stage finality distinction for research PQC note operations:
+///
+/// 1. `VmTransactionAccepted`: the commit transaction itself entered an accepted block.
+/// 2. `ProofVerdictFinalized`: the validator set finalized whether the VOLE-in-the-head
+///    proof passed or failed (a failed proof still spends the approval without mutating notes).
+/// 3. `OperationSettled`: the operation receipt and resulting output note balance were
+///    independently observed in the accepted ledger state.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PqcNoteFinalityStage {
+    VmTransactionAccepted {
+        commit_tx_id: String,
+        block_height: Option<u64>,
+    },
+    ProofRejected {
+        operation_id: Digest512,
+        commit_tx_id: String,
+        reason: String,
+    },
+    OperationSettled {
+        operation_id: Digest512,
+        commit_tx_id: String,
+        commit_height: u64,
+        before_root: [u8; 32],
+        first_output: u64,
+        output_count: u32,
+    },
+}
+
+/// Structured summary combining all three PQC note finality layers for SDK/CLI/monitoring.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PqcOperationFinality {
+    pub operation_id: Digest512,
+    pub vm_tx_final: bool,
+    pub proof_verified: Option<bool>,
+    pub receipt_observed: bool,
+    pub stage: PqcNoteFinalityStage,
+}
+
+impl PqcOperationFinality {
+    pub fn from_vm_and_receipt(
+        operation_id: Digest512,
+        commit_tx_id: impl Into<String>,
+        commit_height: Option<u64>,
+        receipt: Option<&super::NoteReceipt>,
+        rejection_reason: Option<&str>,
+    ) -> Self {
+        let commit_tx_id = commit_tx_id.into();
+        if let Some(receipt) = receipt {
+            return Self {
+                operation_id,
+                vm_tx_final: true,
+                proof_verified: Some(true),
+                receipt_observed: true,
+                stage: PqcNoteFinalityStage::OperationSettled {
+                    operation_id,
+                    commit_tx_id,
+                    commit_height: receipt.committed_height,
+                    before_root: receipt.committed_before_root,
+                    first_output: receipt.first_output,
+                    output_count: receipt.outputs,
+                },
+            };
+        }
+        if let Some(reason) = rejection_reason {
+            return Self {
+                operation_id,
+                vm_tx_final: true,
+                proof_verified: Some(false),
+                receipt_observed: false,
+                stage: PqcNoteFinalityStage::ProofRejected {
+                    operation_id,
+                    commit_tx_id,
+                    reason: reason.to_string(),
+                },
+            };
+        }
+        Self {
+            operation_id,
+            vm_tx_final: true,
+            proof_verified: None,
+            receipt_observed: false,
+            stage: PqcNoteFinalityStage::VmTransactionAccepted {
+                commit_tx_id,
+                block_height: commit_height,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod finality_tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_vm_acceptance_proof_rejection_and_settlement() {
+        let op = Digest512::from_bytes([0x11; 64]);
+        let vm_only = PqcOperationFinality::from_vm_and_receipt(op, "tx1", Some(10), None, None);
+        assert!(vm_only.vm_tx_final);
+        assert_eq!(vm_only.proof_verified, None);
+        assert!(!vm_only.receipt_observed);
+        assert!(matches!(
+            vm_only.stage,
+            PqcNoteFinalityStage::VmTransactionAccepted {
+                block_height: Some(10),
+                ..
+            }
+        ));
+
+        let rejected = PqcOperationFinality::from_vm_and_receipt(
+            op,
+            "tx1",
+            Some(10),
+            None,
+            Some("voleith proof invalid"),
+        );
+        assert!(rejected.vm_tx_final);
+        assert_eq!(rejected.proof_verified, Some(false));
+        assert!(!rejected.receipt_observed);
+
+        let receipt = super::super::NoteReceipt {
+            statement_digest: Digest512::from_bytes([0x22; 64]),
+            proof_sha512: Digest512::from_bytes([0x33; 64]),
+            first_output: 4,
+            outputs: 2,
+            committed_height: 11,
+            committed_tx_id: [0x44; 32],
+            committed_before_root: [0x55; 32],
+        };
+        let settled =
+            PqcOperationFinality::from_vm_and_receipt(op, "tx1", Some(11), Some(&receipt), None);
+        assert!(settled.vm_tx_final);
+        assert_eq!(settled.proof_verified, Some(true));
+        assert!(settled.receipt_observed);
+        assert!(matches!(
+            settled.stage,
+            PqcNoteFinalityStage::OperationSettled {
+                commit_height: 11,
+                first_output: 4,
+                output_count: 2,
+                ..
+            }
+        ));
+    }
+}

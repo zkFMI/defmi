@@ -478,6 +478,7 @@ pub fn draft_fill_node<C: Channel>(
 
 /// Evaluate one node's share of a fill over an authenticated distributed [`Channel`].
 /// This node holds ONLY its own [`Node`] keys and [`NodeFillShares`].
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_fill_node<C: Channel>(
     policy: &DeploymentCryptoPolicy,
     securities: &Reservation,

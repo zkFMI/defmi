@@ -14,6 +14,7 @@ pub mod avalanche_assets;
 pub mod execution;
 pub mod finality;
 pub mod optimistic;
+pub mod outbox;
 pub mod reservation;
 pub mod workflow;
 

@@ -45,6 +45,7 @@ mod wire;
 
 pub use client::{
     prove_issue, prove_issue_unchecked, prove_transfer, prove_transfer_unchecked, ListedNote,
+    PqcNoteFinalityStage, PqcOperationFinality,
 };
 pub use ledger::{NoteReceipt, ResearchPqcNotesState};
 pub use query::QUERY_METHODS;
@@ -79,6 +80,7 @@ pub const MAX_PENDING_TRANSITIONS: usize = 4;
 /// well under what one stored document may be; a test ties this to the real note size.
 pub const MAX_NOTES: usize = 4096;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute(
     method: &str,
     state: &mut State,

@@ -17,14 +17,13 @@ pub(super) fn enroll(
 ) -> Result<[u8; 32], String> {
     require_keys(params, &["policy", "approval", "expectedBeforeRoot"])?;
     let policy: OptimisticPolicy = field(params, "policy")?;
-    if policy.verifier != QuoteChallengeVerifier.verifier_id() {
-        if application
+    if policy.verifier != QuoteChallengeVerifier.verifier_id()
+        && application
             .optimistic_verifier(policy.verifier)?
             .verifier_id()
             != policy.verifier
-        {
-            return Err("optimistic policy has no installed canonical challenge verifier".into());
-        }
+    {
+        return Err("optimistic policy has no installed canonical challenge verifier".into());
     }
     if !state
         .assets
@@ -58,7 +57,6 @@ pub(super) fn register(
 /// An explicitly public collateral account, controlled by the existing
 /// governance account-opening authorization. It is debited atomically: escrow
 /// funding never creates assets or alters a customer's confidential note.
-
 pub(super) fn bond(
     state: &mut State,
     params: &Map<String, Value>,

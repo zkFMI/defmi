@@ -192,6 +192,38 @@ impl WorkflowRuntime {
         Ok(digest)
     }
 }
+
+fn collect_consumed_transfers(
+    value: &WorkflowState,
+    consumed: &mut std::collections::BTreeSet<(u64, String, u64)>,
+) -> Result<(), String> {
+    for archive in value.ledger.archived_batches.values() {
+        for transfer in &archive.token_transfers {
+            if !consumed.insert(transfer.clone()) {
+                return Err("archived C-Chain transfer reused".into());
+            }
+        }
+    }
+    for batch in value.ledger.batches.values() {
+        for payment in &batch.payments {
+            for result in &payment.results {
+                if let Some(observation) = &result.token_observation {
+                    if !consumed.insert((
+                        observation.chain_id,
+                        observation.transaction_hash.clone(),
+                        observation.log_index,
+                    )) {
+                        return Err(
+                            "C-Chain transfer already consumed by another workflow payment".into(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ApplicationRuntime for WorkflowRuntime {
     fn validate_pqc_request(
         &self,
@@ -228,31 +260,7 @@ impl ApplicationRuntime for WorkflowRuntime {
             if value.configuration_history.is_empty() {
                 return Err("workflow has no authorized configuration history".into());
             }
-            for archive in value.ledger.archived_batches.values() {
-                for transfer in &archive.token_transfers {
-                    if !consumed.insert(transfer.clone()) {
-                        return Err("archived C-Chain transfer reused".into());
-                    }
-                }
-            }
-            for batch in value.ledger.batches.values() {
-                for payment in &batch.payments {
-                    for result in &payment.results {
-                        if let Some(observation) = &result.token_observation {
-                            if !consumed.insert((
-                                observation.chain_id,
-                                observation.transaction_hash.clone(),
-                                observation.log_index,
-                            )) {
-                                return Err(
-                                    "C-Chain transfer already consumed by another workflow payment"
-                                        .into(),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+            collect_consumed_transfers(&value, &mut consumed)?;
         }
         Ok(())
     }
@@ -272,25 +280,37 @@ impl ApplicationRuntime for WorkflowRuntime {
         require_keys(params, &["application", "request"])?;
         let request: SignedRequest =
             serde_json::from_value(params["request"].clone()).map_err(|e| e.to_string())?;
-        let key = state
-            .application_states
-            .iter()
-            .find_map(|(key, bytes)| {
-                decode(bytes)
-                    .ok()
-                    .filter(|value| {
-                        value.ledger.deployment_digest == request.request.deployment_digest
-                    })
-                    .map(|_| key.clone())
-            })
-            .ok_or("request targets an unregistered workflow deployment")?;
-        let mut value = decode(&state.application_states[&key])?;
+        // Decode once into a single-pass deployment lookup + cross-deployment
+        // transfer-uniqueness index instead of repeatedly decoding every stored
+        // workflow on lookup and post-execution validation.
+        let mut target: Option<(String, WorkflowState)> = None;
+        let mut other_consumed = std::collections::BTreeSet::new();
+        for (key, bytes) in &state.application_states {
+            let decoded = decode(bytes)?;
+            if *key != storage_key(&decoded.deployment.domain) {
+                return Err("unknown application namespace in standard workflow host".into());
+            }
+            if decoded.ledger.deployment_digest == request.request.deployment_digest {
+                if target.is_some() {
+                    return Err("duplicate workflow deployment digest".into());
+                }
+                target = Some((key.clone(), decoded));
+                continue;
+            }
+            collect_consumed_transfers(&decoded, &mut other_consumed)?;
+        }
+        let (key, mut value) =
+            target.ok_or("request targets an unregistered workflow deployment")?;
         check_policy(state, &value.deployment)?;
         let receipt = value.ledger.apply(&value.deployment, &request, now)?;
+        value.ledger.validate(&value.deployment)?;
+        if value.configuration_history.is_empty() {
+            return Err("workflow has no authorized configuration history".into());
+        }
+        collect_consumed_transfers(&value, &mut other_consumed)?;
         state
             .application_states
             .insert(key, serde_json::to_vec(&value).map_err(|e| e.to_string())?);
-        self.validate_state(state)?;
         hex::decode(receipt.request_digest)
             .map_err(|e| e.to_string())?
             .try_into()

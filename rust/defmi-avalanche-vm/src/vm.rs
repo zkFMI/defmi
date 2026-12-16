@@ -1168,6 +1168,7 @@ impl QommVm {
             })?;
             let mut result = json!({
                 "status": "accepted",
+                "receiptAvailable": true,
                 "txID": id.to_string(),
                 "blockID": Id(receipt.block_id).to_string(),
                 "height": receipt.height,
@@ -1204,11 +1205,13 @@ impl QommVm {
             &id,
         );
         let mut result = json!({"status": status, "txID": id.to_string()});
+        if status == "accepted" {
+            result["receiptAvailable"] = json!(false);
+        }
         if let Some(reason) = reason {
-            result
-                .as_object_mut()
-                .expect("object")
-                .insert("reason".into(), Value::String(reason.to_string()));
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("reason".into(), Value::String(reason.to_string()));
+            }
         }
         Ok(result)
     }
@@ -2135,12 +2138,22 @@ fn confidential_note_page_snapshot(
         if after.as_ref().is_some_and(|cursor| name <= cursor) {
             continue;
         }
-        let record = &state.notes[name];
-        let note_id = hex::decode(name)
-            .expect("validated note ID")
+        let record = state.notes.get(name).ok_or_else(|| {
+            RpcFailure::Application("confidential note index references missing note".into())
+        })?;
+        let note_id: [u8; 32] = hex::decode(name)
+            .map_err(|_| RpcFailure::Application("stored note ID is not hexadecimal".into()))?
             .try_into()
-            .expect("32-byte note ID");
-        let identity = &state.confidential.identities[&id_key(&record.asset_id)];
+            .map_err(|_| RpcFailure::Application("stored note ID is not 32 bytes".into()))?;
+        let identity = state
+            .confidential
+            .identities
+            .get(&id_key(&record.asset_id))
+            .ok_or_else(|| {
+                RpcFailure::Application(
+                    "confidential note references missing asset identity".into(),
+                )
+            })?;
         page.push(json!({"note":note_snapshot(state_root, note_id, record),"identity":identity}));
         last = Some(name.clone());
         if page.len() == limit {

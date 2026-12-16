@@ -1378,6 +1378,16 @@ impl NoteLedger {
             .contains(&note_nullifier(serial).compress().to_bytes())
     }
 
+    /// Whether this public Triptych linking tag `U/S` has already been published.
+    pub fn is_spent_nullifier(&self, nullifier: &RistrettoPoint) -> bool {
+        self.spent.contains(&nullifier.compress().to_bytes())
+    }
+
+    /// Read a note by pool index for verifier-complete audit verification.
+    pub fn note(&self, index: usize) -> Option<&Note> {
+        self.notes.get(index)
+    }
+
     pub fn snapshot(&self) -> [u8; 32] {
         self.rolling.clone().finalize().into()
     }

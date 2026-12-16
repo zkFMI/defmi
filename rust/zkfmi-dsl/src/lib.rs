@@ -238,7 +238,6 @@ impl Program {
                     | Clearing::RecordPaymentResult { channel }
                     | Clearing::BindTokenTransaction { channel } => identifier(channel)?,
                     Clearing::CloseBatch | Clearing::ArchiveBatch | Clearing::ControlObligation => {
-                        ()
                     }
                 }
             }

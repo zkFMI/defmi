@@ -876,6 +876,80 @@ impl CanonicalNoteClaimPage {
     }
 }
 
+/// Explicit five-state consensus finality contract shared across the VM, SDK,
+/// and participant outboxes.
+///
+/// State-synced or restored nodes may know a transaction was applied without
+/// retaining its historical block receipt (`AcceptedWithoutReceipt`). Callers
+/// must treat `AcceptedWithoutReceipt` as final (never reissue) and fetch full
+/// receipt details from an archival/history-retaining node before closing
+/// downstream accounting reconciliation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TransactionFinality {
+    Unknown,
+    Pending,
+    AcceptedWithoutReceipt { tx_id: String },
+    AcceptedWithReceipt(AcceptedTransition),
+    Rejected { tx_id: String, reason: String },
+}
+
+impl TransactionFinality {
+    pub fn parse(expected_tx_id: &str, value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "L1 returned a malformed txStatus payload".to_string())?;
+        if let Some(returned_id) = object.get("txID").and_then(Value::as_str) {
+            if returned_id != expected_tx_id {
+                return Err(format!(
+                    "L1 txStatus txID mismatch: expected {expected_tx_id}, got {returned_id}"
+                ));
+            }
+        }
+        match object.get("status").and_then(Value::as_str) {
+            Some("accepted") => {
+                let receipt_available = object
+                    .get("receiptAvailable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| object.contains_key("blockID"));
+                if receipt_available {
+                    Ok(Self::AcceptedWithReceipt(AcceptedTransition::parse(value)?))
+                } else {
+                    Ok(Self::AcceptedWithoutReceipt {
+                        tx_id: expected_tx_id.to_string(),
+                    })
+                }
+            }
+            Some("pending" | "processing") => Ok(Self::Pending),
+            Some("unknown") => Ok(Self::Unknown),
+            Some("rejected") => Ok(Self::Rejected {
+                tx_id: expected_tx_id.to_string(),
+                reason: object
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unspecified")
+                    .to_string(),
+            }),
+            other => Err(format!("L1 returned unknown transaction status {other:?}")),
+        }
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::AcceptedWithoutReceipt { .. }
+                | Self::AcceptedWithReceipt(_)
+                | Self::Rejected { .. }
+        )
+    }
+
+    pub fn is_accepted(&self) -> bool {
+        matches!(
+            self,
+            Self::AcceptedWithoutReceipt { .. } | Self::AcceptedWithReceipt(_)
+        )
+    }
+}
+
 impl AcceptedTransition {
     pub fn parse(value: &Value) -> Result<Self, String> {
         let object = value
@@ -2759,6 +2833,11 @@ pub trait AvalancheClient: Send + Sync {
     fn wait_finality(&self, tx_id: &str, poll: Duration) -> Result<AcceptedTransition, String> {
         self.wait_accepted(tx_id, Duration::MAX, poll)
     }
+
+    /// Query the five-state finality status once without blocking.
+    fn tx_status_finality(&self, _tx_id: &str) -> Result<TransactionFinality, String> {
+        Err("Avalanche client does not implement tx_status_finality".into())
+    }
 }
 
 impl AvalancheClient for AvalancheRpcClient {
@@ -3526,35 +3605,30 @@ impl AvalancheClient for AvalancheRpcClient {
     fn wait_finality(&self, tx_id: &str, poll: Duration) -> Result<AcceptedTransition, String> {
         self.observe_finality(tx_id, None, poll)
     }
+
+    fn tx_status_finality(&self, tx_id: &str) -> Result<TransactionFinality, String> {
+        let result = self.call("defmivm.txStatus", json!({"txID": tx_id}))?;
+        TransactionFinality::parse(tx_id, &result)
+    }
 }
 
 impl AvalancheRpcClient {
-    fn observe_finality(
+    /// Poll `defmivm.txStatus` until a terminal five-state finality outcome
+    /// (`AcceptedWithReceipt`, `AcceptedWithoutReceipt`, or `Rejected`) is reached.
+    pub fn wait_finality_state(
         &self,
         tx_id: &str,
         timeout: Option<Duration>,
         poll: Duration,
-    ) -> Result<AcceptedTransition, String> {
+    ) -> Result<TransactionFinality, String> {
         if timeout.is_some_and(|limit| limit.is_zero()) || poll.is_zero() {
             return Err("acceptance timeout and polling interval must be positive".into());
         }
         let started = Instant::now();
         loop {
-            let result = self.call("defmivm.txStatus", json!({"txID": tx_id}))?;
-            let status = result.get("status").and_then(Value::as_str);
-            match status {
-                Some("accepted") => return AcceptedTransition::parse(&result),
-                Some("rejected") => {
-                    return Err(format!(
-                        "Avalanche consensus rejected transaction {tx_id}: {}",
-                        result
-                            .get("reason")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unspecified")
-                    ));
-                }
-                Some("pending" | "processing" | "unknown") => {}
-                other => return Err(format!("L1 returned unknown transaction status {other:?}")),
+            let finality = self.tx_status_finality(tx_id)?;
+            if finality.is_terminal() {
+                return Ok(finality);
             }
             if timeout.is_some_and(|limit| started.elapsed() >= limit) {
                 return Err(format!(
@@ -3562,6 +3636,26 @@ impl AvalancheRpcClient {
                 ));
             }
             thread::sleep(poll);
+        }
+    }
+
+    fn observe_finality(
+        &self,
+        tx_id: &str,
+        timeout: Option<Duration>,
+        poll: Duration,
+    ) -> Result<AcceptedTransition, String> {
+        match self.wait_finality_state(tx_id, timeout, poll)? {
+            TransactionFinality::AcceptedWithReceipt(receipt) => Ok(receipt),
+            TransactionFinality::AcceptedWithoutReceipt { tx_id } => Err(format!(
+                "Avalanche transaction {tx_id} is accepted on a state-synced node without a local historical receipt; do not reissue — fetch full receipt from an archival validator"
+            )),
+            TransactionFinality::Rejected { tx_id, reason } => Err(format!(
+                "Avalanche consensus rejected transaction {tx_id}: {reason}"
+            )),
+            TransactionFinality::Unknown | TransactionFinality::Pending => Err(format!(
+                "Avalanche transaction {tx_id} was not accepted in time"
+            )),
         }
     }
 }

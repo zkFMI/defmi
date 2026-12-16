@@ -53,7 +53,7 @@ pub struct Network {
 }
 impl Network {
     pub fn connect(
-        output: &PathBuf,
+        output: &std::path::Path,
         signers: &BTreeMap<String, GovernanceSigner>,
     ) -> Result<Option<Self>, String> {
         if !enabled() {
@@ -109,7 +109,7 @@ impl Network {
         let network = Self {
             clients,
             chain_id,
-            output: output.clone(),
+            output: output.to_path_buf(),
         };
         network.roots(State::default().root())?;
         reset_epoch();

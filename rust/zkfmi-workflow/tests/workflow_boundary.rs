@@ -608,6 +608,7 @@ fn fixture() -> (Deployment, Vec<HybridSigner>) {
     };
     (d, keys)
 }
+#[allow(clippy::too_many_arguments)]
 fn signed(
     d: &Deployment,
     keys: &[HybridSigner],
@@ -1042,8 +1043,10 @@ fn configuration_params(state: &State, d: &Deployment, previous: &str) -> serde_
         "approvals":approval.approvals.iter().map(|a|serde_json::json!({"nodeID":a.node_id,"signature":hex::encode(&a.signature)})).collect::<Vec<_>>()}})
 }
 fn configured(d: &Deployment) -> State {
-    let mut state = State::default();
-    state.deployment_crypto_policy = Some(d.crypto_policy.clone());
+    let mut state = State {
+        deployment_crypto_policy: Some(d.crypto_policy.clone()),
+        ..Default::default()
+    };
     let tx = TransactionEnvelope::new(
         "defmivm.issueApplication",
         configuration_params(&state, d, ""),
